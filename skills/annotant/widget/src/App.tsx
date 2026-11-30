@@ -1582,7 +1582,6 @@ export default function App({ root }: { root: Element }) {
       document.removeEventListener('selectionchange', onSelectionChange)
       document.removeEventListener('scroll', onScroll, true)
     }
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- read in the frame's callback, which the rule does not follow
   }, [root])
 
   // Floating: the panel floats over the page, which is left untouched. Docked: the page is squeezed,
