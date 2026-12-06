@@ -7,6 +7,8 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.7.0 - 2026-12-06
+
 ### Changed
 
 - **The sign that an agent is at work sits right above the message box.** Its
