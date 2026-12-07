@@ -28,10 +28,10 @@
     "test:hooks": "claude plugin validate .claude-plugin/plugin.json && claude plugin test ."
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
-    "knip": "6.45.1",
-    "oxlint": "1.94.0",
-    "oxlint-tsgolint": "7.0.2007",
+    "@types/node": "26.6.11",
+    "knip": "6.49.0",
+    "oxlint": "1.95.0",
+    "oxlint-tsgolint": "7.0.2009",
     "prettier": "3.10.1"
   }
 }
