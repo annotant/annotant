@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   fetchSettings,
   saveSettings,
@@ -89,6 +89,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
   const [failed, setFailed] = useState('')
   const field = useRef<HTMLTextAreaElement>(null)
 
+  // For the effect that reads the settings: `showSaved` is a new function on every render.
+  const onRead = useEffectEvent((read: ProjectSettings | null) => showSaved(read))
   useEffect(() => {
     let live = true
     const load = async () => {
@@ -97,7 +99,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         return null
       })
       if (!live) return
-      showSaved(read)
+      onRead(read)
     }
     void load()
     return () => {

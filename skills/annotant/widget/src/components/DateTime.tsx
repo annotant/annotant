@@ -2,6 +2,7 @@ import { dateFormat, relativeDate } from '../dates'
 
 // Built on the first date shown, then kept for the page's life.
 let dates: Intl.DateTimeFormat | undefined
+const fullDate = (date: Date) => (dates ??= dateFormat()).format(date)
 
 /** A date in the reader's languages: in full, or relative to `now`. */
 export function DateTime({
@@ -24,7 +25,7 @@ export function DateTime({
       </time>
     )
   }
-  const full = (dates ??= dateFormat()).format(date)
+  const full = fullDate(date)
   return now === undefined ? (
     <time className={className} dateTime={at}>
       {full}
