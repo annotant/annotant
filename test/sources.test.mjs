@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import path from 'node:path'
@@ -10,6 +11,9 @@ import {
   sourceText,
 } from '../skills/annotant/scripts/lib/sources.mjs'
 import { tempDir } from './helpers.mjs'
+
+/** A page's origin: the server answers only a request from one. */
+const PAGE = 'http://localhost:5173'
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -154,7 +158,7 @@ test("places a Server Component's position through its chunk on disk", async (t)
     JSON.stringify(mapOf(['turbopack:///[project]/src/cart/CartSummary.tsx'])),
   )
   const url = `about://React/Server/${pathToFileURL(path.join(chunks, 'page.js')).href}?9`
-  assert.deepEqual(await sources.place({ url, line: 3, column: 5 }, undefined), {
+  assert.deepEqual(await sources.place({ url, line: 3, column: 5 }, PAGE), {
     file: 'src/cart/CartSummary.tsx',
     line: 7,
   })
@@ -183,12 +187,12 @@ test("says a library's position is a library's", async (t) => {
 test("takes React 18's files as they are, inside the project only", async (t) => {
   const { root, sources } = await setup(t)
   const file = path.join(root, 'src', 'cart', 'CartSummary.tsx')
-  assert.deepEqual(await sources.place({ url: file, line: 7, column: 5 }, undefined), {
+  assert.deepEqual(await sources.place({ url: file, line: 7, column: 5 }, PAGE), {
     file: 'src/cart/CartSummary.tsx',
     line: 7,
   })
   assert.equal(
-    await sources.place({ url: '/etc/hosts', line: 1, column: 1 }, undefined),
+    await sources.place({ url: '/etc/hosts', line: 1, column: 1 }, PAGE),
     undefined,
   )
 })
@@ -196,7 +200,7 @@ test("takes React 18's files as they are, inside the project only", async (t) =>
 test("gives Next.js on webpack's file without its line", async (t) => {
   const { sources } = await setup(t)
   const url = 'webpack-internal:///(app-pages-browser)/./src/cart/CartSummary.tsx'
-  assert.deepEqual(await sources.place({ url, line: 14, column: 5 }, undefined), {
+  assert.deepEqual(await sources.place({ url, line: 14, column: 5 }, PAGE), {
     file: 'src/cart/CartSummary.tsx',
   })
 })
@@ -228,7 +232,7 @@ test('follows no map a script names on another origin, nor one off the disk for 
   await mkdir(path.dirname(chunk), { recursive: true })
   await writeFile(chunk, `a\nb\nc\n//# sourceMappingURL=${elsewhere.origin}/main.js.map`)
   const url = `about://React/Server/${pathToFileURL(chunk).href}`
-  assert.equal(await sources.place({ url, line: 3, column: 5 }, undefined), undefined)
+  assert.equal(await sources.place({ url, line: 3, column: 5 }, PAGE), undefined)
   assert.deepEqual(elsewhere.asked, [])
 })
 
@@ -254,7 +258,7 @@ test('names no file outside the project, through a map or a link', async (t) => 
     `a\nb\nc${inline(mapOf(['file:///etc/hosts']))}`,
   )
   const url = `about://React/Server/${pathToFileURL(path.join(outside, 'chunk.js')).href}`
-  assert.equal(await sources.place({ url, line: 3, column: 5 }, undefined), undefined)
+  assert.equal(await sources.place({ url, line: 3, column: 5 }, PAGE), undefined)
 })
 
 test('a map it cannot read places nothing, and says nothing of it', async (t) => {
@@ -283,4 +287,61 @@ test('a map it cannot read places nothing, and says nothing of it', async (t) =>
     await other.place({ url: `${second}/c.js`, line: 40, column: 2 }, second),
     undefined,
   )
+})
+
+test('a position Node cannot read as a path places nothing, and never throws', async (t) => {
+  const { root } = await setup(t)
+  /** @type {string[]} */
+  const warned = []
+  const sources = createSources(root, (why) => warned.push(why))
+  for (const text of [
+    'file://host/x.js:1:1',
+    'about://React/Server/file:///a%2Fb.js:1:1',
+    'file:///tmp/%2F:1:1',
+  ]) {
+    const frame = parseFrame(text)
+    assert.ok(frame)
+    assert.equal(await sources.place(frame, PAGE), undefined, text)
+  }
+  // A map's source with a lone `%` is no file either.
+  const { origin, sources: mapped } = await setup(t, {
+    '/a.js': `a\nb\nc${inline(mapOf(['../src/100%.tsx']))}`,
+  })
+  assert.equal(
+    await mapped.place({ url: `${origin}/a.js`, line: 3, column: 5 }, origin),
+    undefined,
+  )
+  for (const why of warned) assert.doesNotMatch(why, /secret/)
+})
+
+test('reads no pipe, and waits on none', async (t) => {
+  const { root, sources } = await setup(t)
+  const fifo = path.join(root, '.next', 'chunk.js')
+  await mkdir(path.dirname(fifo), { recursive: true })
+  execFileSync('mkfifo', [fifo])
+  const url = `about://React/Server/${pathToFileURL(fifo).href}`
+  assert.equal(await sources.place({ url, line: 1, column: 1 }, PAGE), undefined)
+})
+
+test('answers no request without a page, even for a file of the project', async (t) => {
+  const { root, sources } = await setup(t)
+  const file = path.join(root, 'src', 'cart', 'CartSummary.tsx')
+  assert.equal(
+    await sources.place({ url: file, line: 7, column: 5 }, undefined),
+    undefined,
+  )
+})
+
+test('says why a map could not be read, and nothing of what it holds', async (t) => {
+  const { root, origin } = await setup(t, {
+    '/a.js': 'a\nb\nc\n//# sourceMappingURL=missing.js.map',
+  })
+  /** @type {string[]} */
+  const warned = []
+  const sources = createSources(root, (why) => warned.push(why))
+  assert.equal(
+    await sources.place({ url: `${origin}/a.js`, line: 3, column: 5 }, origin),
+    undefined,
+  )
+  assert.deepEqual(warned, [`could not read ${origin}/missing.js.map (HTTP 404)`])
 })

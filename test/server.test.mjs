@@ -1497,51 +1497,93 @@ test("places a picked element's React component in the project, and tells the ho
       usedFrame: `${root}/src/cart/CartPage.tsx:51:7`,
     },
   }
-  const printed = output.length
-  const created = await json(
-    await post(JSON.stringify({ route: '/cart', body: 'Tighter', elements: [section] })),
-  )
-  assert.deepEqual(created.messages[0].elements[0].component, {
+  const placed = {
     name: 'CartSummary',
     root: true,
     path: ['CartPage', 'CartSummary'],
     usedIn: 'CartPage',
     source: 'src/cart/CartSummary.tsx:7',
     usedAt: 'src/cart/CartPage.tsx:51',
-  })
+  }
+  const page = { origin: 'http://localhost:5173' }
+  const printed = output.length
+  const created = await json(
+    await post(
+      JSON.stringify({ route: '/cart', body: 'Tighter', elements: [section] }),
+      page,
+    ),
+  )
+  assert.deepEqual(created.messages[0].elements[0].component, placed)
   const event = await nextLine(`NEW ${created.id} `, printed)
   assert.match(
     event,
     / elements=\["<section> Your cart in CartSummary \(src\/cart\/CartSummary.tsx:7\)"\]$/,
   )
+
+  // With a reply too, and no page's position kept in the file.
+  const replied = await json(
+    await fetch(`${base}/api/comments/${created.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', ...page },
+      body: JSON.stringify({ followUp: 'And this one', elements: [section] }),
+    }),
+  )
+  assert.deepEqual(replied.messages.at(-1).elements[0].component, placed)
+  const file = await readFile(path.join(root, '.annotant', 'comments.json'), 'utf8')
+  assert.doesNotMatch(file, /"(frame|usedFrame)"/)
+
+  // Sent by no page, it is not placed: the server answers only the page it serves.
+  const anonymous = await json(
+    await post(JSON.stringify({ route: '/cart', body: 'Again', elements: [section] })),
+  )
+  assert.equal(anonymous.messages[0].elements[0].component.source, undefined)
 })
+
+/**
+ * Asks the server where `frames` are, as the picker does.
+ * @param {unknown} frames
+ * @param {Record<string, string>} [headers]
+ */
+const askFrames = async (frames, headers = { origin: 'http://localhost:5173' }) =>
+  json(
+    await fetch(`${base}/api/frames`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...headers },
+      body: JSON.stringify({ frames }),
+    }),
+  )
 
 test('tells the picker where positions are: in a library, in a file, or unknown', async () => {
   await mkdir(path.join(root, 'src', 'cart'), { recursive: true })
   await writeFile(path.join(root, 'src', 'cart', 'CartSummary.tsx'), 'export {}\n')
-  const response = await fetch(`${base}/api/frames`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
+  const file = `${root}/src/cart/CartSummary.tsx:7:5`
+  assert.deepEqual(
+    await askFrames([
+      file,
+      'http://localhost:5173/node_modules/.vite/deps/x.js:1:1',
+      'nothing',
+      '/etc/hosts:1:1',
+      // Another origin than the page's: not read.
+      'http://localhost:1/src/a.tsx:1:1',
+    ]),
+    {
       frames: [
-        `${root}/src/cart/CartSummary.tsx:7:5`,
-        'http://localhost:5173/node_modules/.vite/deps/x.js:1:1',
-        'nothing',
-        '/etc/hosts:1:1',
-        // A page's own script, but no page sent the request: not read.
-        'http://localhost:5173/src/a.tsx:1:1',
+        { source: 'src/cart/CartSummary.tsx:7' },
+        { library: true },
+        null,
+        null,
+        null,
       ],
-    }),
-  })
-  assert.deepEqual(await json(response), {
-    frames: [
-      { source: 'src/cart/CartSummary.tsx:7' },
-      { library: true },
-      null,
-      null,
-      null,
-    ],
-  })
+    },
+  )
+  // No page asking, nothing said of the project's files.
+  assert.deepEqual(await askFrames([file], {}), { frames: [null] })
+  // 50 at most; no list, none.
+  assert.equal(
+    (await askFrames(Array.from({ length: 60 }, () => file))).frames.length,
+    50,
+  )
+  assert.deepEqual(await askFrames('nothing'), { frames: [] })
 })
 
 test('takes the area the reader drew with a reply, and tells the hooks', async () => {

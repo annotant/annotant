@@ -1,7 +1,8 @@
 // The React component an element of the page belongs to, read from React DOM's
 // fibers on a dev server, with no build change (#349, #351). A page without
-// React, or a production build (no names, no `_debugOwner`), gives nothing:
-// the tag alone, as before.
+// React gives nothing: the tag alone, as before. A production build has no
+// `_debugOwner` nor positions, and its names are minified: nothing is sent,
+// and the label shows what names are left.
 import type { ReviewComponent } from './domain'
 
 /** A fiber, as much of it as is read here: React's internals, never written. */
@@ -37,6 +38,7 @@ const COMPONENT = new Set([
 ])
 // HostComponent, and React 19's HostHoistable and HostSingleton.
 const HOSTS = new Set([5, 26, 27])
+const HOST_ROOT = 3
 const TEXT = 6
 const MEMO = 14
 
@@ -57,12 +59,74 @@ const isFiber = (value: unknown): value is Fiber =>
   typeof value.tag === 'number' &&
   'return' in value
 
-/** The fiber React DOM keeps on `node`, under a key of its own (`__reactFiber$…`). */
+/**
+ * The fiber React DOM keeps on `node`, under a key of its own
+ * (`__reactFiber$…`): the one it was created with, which may be the tree of
+ * an earlier render. The current one is read instead.
+ */
 function fiberOf(node: Node): Fiber | undefined {
   for (const key of Object.keys(node)) {
     if (!key.startsWith('__reactFiber$')) continue
     const fiber: unknown = Reflect.get(node, key)
-    return isFiber(fiber) ? fiber : undefined
+    return isFiber(fiber) ? currentOf(fiber) : undefined
+  }
+  return undefined
+}
+
+/**
+ * Of a fiber and its `alternate`, the one in the tree on screen: the other
+ * holds the children of an earlier render. React's own way
+ * (`findCurrentFiberUsingSlowPath`): climb both until a parent's children
+ * tell them apart, or to the root, which knows its current fiber. The fiber
+ * itself when it cannot tell (unmounted).
+ */
+function currentOf(fiber: Fiber): Fiber {
+  const alternate = fiber.alternate
+  if (!alternate) return fiber
+  let a: Fiber = fiber
+  let b: Fiber = alternate
+  for (let visited = 0; visited < MAX_WALK; visited++) {
+    const parentA = a.return
+    if (!parentA) break
+    const parentB = parentA.alternate
+    if (!parentB) {
+      // Both are under a parent that has no other: climb on from it.
+      if (!parentA.return) break
+      a = b = parentA.return
+      continue
+    }
+    if (parentA.child === parentB.child) {
+      // The same children on both sides: the one found among them is current.
+      for (let child = parentA.child; child; child = child.sibling) {
+        // `a` climbed from `fiber`, `b` from its alternate.
+        if (child === a) return fiber
+        if (child === b) return alternate
+      }
+      return fiber
+    }
+    if (a.return !== b.return) {
+      a = parentA
+      b = parentB
+      continue
+    }
+    const underA = childOf(parentA, a, b)
+    if (underA) {
+      ;[a, b] = underA === a ? [parentA, parentB] : [parentB, parentA]
+      continue
+    }
+    const underB = childOf(parentB, a, b)
+    if (!underB) return fiber
+    ;[a, b] = underB === a ? [parentB, parentA] : [parentA, parentB]
+  }
+  if (a.tag !== HOST_ROOT) return fiber
+  // The root's FiberRoot knows which of its two fibers is current.
+  return prop(a.stateNode, 'current') === a ? fiber : alternate
+}
+
+/** `a` or `b`, whichever is a child of `parent`. */
+function childOf(parent: Fiber, a: Fiber, b: Fiber) {
+  for (let child = parent.child; child; child = child.sibling) {
+    if (child === a || child === b) return child
   }
   return undefined
 }
@@ -177,16 +241,17 @@ function fileKind(at: Frame, lookup: Lookup, pending: Set<string>) {
 }
 
 /** The fibers under `owner` whose JSX it wrote, the first `count` of them, depth first. */
-function ownedBy(owner: Fiber, count: number): Fiber[] {
+function ownedBy(fiber: Fiber, count: number): Fiber[] {
+  const owner = currentOf(fiber)
   const found: Fiber[] = []
   const stack = owner.child ? [owner.child] : []
   let visited = 0
   while (stack.length && found.length < count && visited++ < MAX_WALK) {
-    const fiber = stack.pop()
-    if (!fiber) break
-    if (same(owner, ownerOf(fiber))) found.push(fiber)
-    if (fiber.sibling) stack.push(fiber.sibling)
-    if (fiber.child) stack.push(fiber.child)
+    const next = stack.pop()
+    if (!next) break
+    if (same(owner, ownerOf(next))) found.push(next)
+    if (next.sibling) stack.push(next.sibling)
+    if (next.child) stack.push(next.child)
   }
   return found
 }
@@ -242,7 +307,7 @@ function hostsOf(fiber: Fiber): Node[] {
       } else walk(child)
     }
   }
-  walk(fiber)
+  walk(currentOf(fiber))
   return found
 }
 
@@ -366,6 +431,8 @@ export function pathOf(
   if (!held || targets.length === 1) {
     items.push({ name: tag, element, current: !held })
   }
+  // Asked now, those `componentOf` reads are known by the time the reader picks.
+  componentOf(element, lookup, held, pending, false)
   return { items, pending: [...pending] }
 }
 
@@ -383,13 +450,16 @@ export function componentOf(
   element: Element,
   lookup: Lookup,
   held?: HeldComponent,
+  pending = new Set<string>(),
+  withPath = true,
 ): ReviewComponent | undefined {
   const host = fiberOf(element)
   if (!host || !HOSTS.has(host.tag)) return undefined
-  const pending = new Set<string>()
-  const path = pathOf(element, lookup, held)
-    .items.filter((item) => !item.element)
-    .map((item) => item.name)
+  const path = withPath
+    ? pathOf(element, lookup, held)
+        .items.filter((item) => !item.element)
+        .map((item) => item.name)
+    : []
 
   // Who wrote this element's JSX (its owner), then their owners.
   const owners: unknown[] = []
@@ -424,6 +494,13 @@ export function componentOf(
   const isRoot = !!root && !library && (held ? true : rootName === name)
   const used = isRoot && root ? served(root) : undefined
   const usedIn = used && (used.in ?? ownerName(ownerOf(root)))
+  // Held, the component's own JSX, not that of a component it renders first.
+  if (held && isRoot && rootName) {
+    const own = ownedBy(rendererOf(held.fiber), 3)
+      .map(served)
+      .find((written) => written && (!written.in || sameName(written.in, rootName)))
+    if (own) frame = own
+  }
   return {
     name: held && isRoot && rootName ? rootName : name,
     ...(isRoot ? { root: true as const } : {}),
@@ -432,6 +509,16 @@ export function componentOf(
     ...(frame ? { frame: frameKey(frame) } : {}),
     ...(usedIn && used ? { usedIn, usedFrame: frameKey(used) } : {}),
   }
+}
+
+/** The fiber that renders a component: a memo's inner one. */
+function rendererOf(fiber: Fiber) {
+  const inner = fiber.child
+  return fiber.tag === MEMO &&
+    inner &&
+    prop(fiber.elementType, 'type') === inner.elementType
+    ? inner
+    : fiber
 }
 
 /** The innermost component of the project whose root `host` is, if any: its memo's outer fiber, which has its use's place. */

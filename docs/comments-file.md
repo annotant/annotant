@@ -332,10 +332,10 @@ before. An element of `elements` (and an older `anchor.element`) then has
 
 | Field     | Type             | Notes                                                                                                                                                                                                                                                 |
 | --------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`    | string           | The component whose code writes the element's JSX (its owner, not its parent in the tree: a `<p>` passed to `<Card>` is the page's). For a library's element, the project's component that uses the library. Names are identifiers, maybe dotted.     |
+| `name`    | string           | The component whose code writes the element's JSX (its owner, not its parent in the tree: a `<p>` passed to `<Card>` is the page's); with `root`, the component picked. For a library's element, the project's component that uses the library. 100 characters at most, of `[A-Za-z0-9_$.:-]`. |
 | `root`    | `true`, optional | The element is `name`'s root, all it renders: the reader may have picked the component itself in the outline's path. A component that renders several elements is picked as its first.                                                                 |
-| `path`    | string[]         | The components around the element, outer first, up to 20: the render tree's, the first of the project's that renders more than the element ending it; a run of a library's components is its outermost (`Switch`).                                  |
-| `source`  | string, optional | `file:line` of the JSX, relative to the project; for a library's element, where the project uses the library. The file alone when the line is not known (Next.js on webpack). Absent when the server could not place it.                              |
+| `path`    | string[]         | The components around the element, outer first, up to 20: the render tree's, from the first of the project's that renders more than the element; a run of a library's components is its outermost (`Switch`).                                     |
+| `source`  | string, optional | `file:line` of the JSX, relative to the project; with `root`, of the first element the component writes; for a library's element, where the project uses the library. The file alone when the line is not known (Next.js on webpack). Absent when the server could not place it. |
 | `usedIn`  | string, optional | A root's: the component that uses `name`.                                                                                                                                                                                                             |
 | `usedAt`  | string, optional | With `usedIn`: where, as `source`.                                                                                                                                                                                                                    |
 | `library` | string, optional | The outermost library component the element comes from (`Switch`), used in `name`.                                                                                                                                                                    |
@@ -345,11 +345,13 @@ The widget sends the positions of the JSX as the page serves them
 the original file already); the server maps them to the original files
 through the scripts' source maps, inline (Vite), a `.map` file (esbuild), an
 index map with `sections` (Turbopack) or a Server Component's chunk on disk,
-and writes `source` and `usedAt` instead. It reads a script over HTTP only
-from the page's own origin, the request's, and its map only inline, from that
-origin, or from the disk next to a chunk; it keeps only files inside the
-project, by their real path, not under `node_modules`; it reads 32 MB at most
-a file. The picker asks it the same through `POST /api/frames`
+and writes `source` and `usedAt` instead. It answers only a request a page
+sent (with an `Origin`), reads a script over HTTP only from that page's
+origin, and its map only inline, from that origin, or from the disk inside the
+project (a `file:` position's, a Server Component's chunk); it keeps only
+files inside the project, by their real path, not under `node_modules`; it
+reads 32 MB at most a file, and no pipe. Why a map could not be read goes to
+the server's output, once, without its content. The picker asks it the same through `POST /api/frames`
 (`{ frames: string[] }`, 50 at most), answered in order with
 `{ library: true }`, `{ source }` or `null`, to show a library's components as
 one and the file in the element's chip.

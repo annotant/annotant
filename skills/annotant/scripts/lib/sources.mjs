@@ -6,6 +6,7 @@
 // comes from the page, so: only the page's own origin is read over HTTP, and
 // a map only from there or from the disk; no path outside the project, no
 // file larger than MAX_BYTES, no file's content in an error.
+import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -22,6 +23,10 @@ const FETCH_MS = 5000
 const KEEP_MS = 5000
 /** The most maps kept at once. */
 const MAX_KEPT = 20
+/** The most maps read at once: each may take tens of MB while it is decoded. */
+const MAX_READING = 4
+/** The most sections an index map may hold. */
+const MAX_SECTIONS = 10_000
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -76,7 +81,10 @@ async function readInside(file, root) {
     return undefined
   }
   if (!isInside(real, root)) return undefined
-  const handle = await open(real, 'r').catch(() => undefined)
+  // Not blocking on a pipe, nor following a link swapped in since `realpath`:
+  // what is opened is checked to be a regular file before it is read.
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
+  const handle = await open(real, flags).catch(() => undefined)
   if (!handle) return undefined
   try {
     const stats = await handle.stat()
@@ -85,7 +93,7 @@ async function readInside(file, root) {
   } catch {
     return undefined
   } finally {
-    await handle.close()
+    await handle.close().catch(() => undefined)
   }
 }
 
@@ -93,29 +101,56 @@ async function readInside(file, root) {
 const isInside = (file, root) => file === root || file.startsWith(root + path.sep)
 
 /**
- * Reads `url` over HTTP, of at most MAX_BYTES, following no redirect.
+ * Reads `url` over HTTP, of at most MAX_BYTES, following no redirect; tells
+ * `warn` why not, never with what it read.
  * @param {URL} url
+ * @param {(why: string) => void} warn
+ * @returns {Promise<string | undefined>}
  */
-async function fetchText(url) {
+async function fetchText(url, warn) {
+  const where = `${url.origin}${url.pathname}`
   try {
     const response = await fetch(url, {
       redirect: 'error',
       signal: AbortSignal.timeout(FETCH_MS),
     })
-    if (!response.ok || !response.body) return undefined
-    if (Number(response.headers.get('content-length')) > MAX_BYTES) return undefined
+    if (!response.ok || !response.body) {
+      warn(`could not read ${where} (HTTP ${response.status})`)
+      return undefined
+    }
+    const tooLarge = () => {
+      warn(`could not read ${where} (larger than ${MAX_BYTES} bytes)`)
+      return undefined
+    }
+    if (Number(response.headers.get('content-length')) > MAX_BYTES) return tooLarge()
     const decoder = new TextDecoder()
     let text = ''
     let size = 0
     for await (const chunk of response.body) {
       size += chunk.byteLength
-      if (size > MAX_BYTES) return undefined
+      if (size > MAX_BYTES) return tooLarge()
       text += decoder.decode(chunk, { stream: true })
     }
     return text + decoder.decode()
-  } catch {
+  } catch (error) {
+    warn(`could not read ${where} (${reasonOf(error)})`)
     return undefined
   }
+}
+
+/**
+ * An error's kind, never its message (which may quote what was read): a
+ * system code (ECONNREFUSED, a certificate's), else its name.
+ * @param {unknown} error
+ */
+function reasonOf(error) {
+  const cause = error instanceof Error ? error.cause : undefined
+  for (const value of [cause, error]) {
+    const code =
+      value && typeof value === 'object' && 'code' in value ? value.code : undefined
+    if (typeof code === 'string' && code) return code
+  }
+  return error instanceof Error ? error.name : 'error'
 }
 
 /** An inline map's JSON: base64 or percent-encoded. @param {string} href */
@@ -189,13 +224,16 @@ function decode(mappings) {
 
 /**
  * A map's sources and decoded lines; an index map's sections (Turbopack's)
- * merged into one. A section given by `url` is left out: it would be read
- * from where a file names.
+ * merged into one, MAX_SECTIONS at most, none of them an index map itself. A
+ * section given by `url` is left out: it would be read from where a file
+ * names.
  * @param {any} map
  * @param {URL} base Where the map was read, for its relative sources.
+ * @param {boolean} [inSection] Whether `map` is a section's.
  * @returns {Decoded}
  */
-function flatten(map, base) {
+function flatten(map, base, inSection = false) {
+  if (Array.isArray(map.sections) && inSection) return { sources: [], lines: [] }
   if (!Array.isArray(map.sections)) {
     const root = typeof map.sourceRoot === 'string' ? map.sourceRoot : ''
     const sources = Array.isArray(map.sources) ? map.sources : []
@@ -208,22 +246,19 @@ function flatten(map, base) {
   }
   /** @type {Decoded} */
   const merged = { sources: [], lines: [] }
-  for (const section of map.sections) {
+  for (const section of map.sections.slice(0, MAX_SECTIONS)) {
     if (!section?.map || typeof section.map !== 'object') continue
     const offsetLine = Number(section.offset?.line) || 0
     const offsetColumn = Number(section.offset?.column) || 0
-    const part = flatten(section.map, base)
+    const part = flatten(section.map, base, true)
     const first = merged.sources.length
     merged.sources.push(...part.sources)
     part.lines.forEach((segments, i) => {
-      const line = offsetLine + i
-      merged.lines[line] = (merged.lines[line] ?? []).concat(
-        segments.map(([column = 0, source = 0, ...rest]) => [
-          column + (i === 0 ? offsetColumn : 0),
-          source + first,
-          ...rest,
-        ]),
-      )
+      // Added to the line in place: copying it for each section is quadratic.
+      const line = (merged.lines[offsetLine + i] ??= [])
+      for (const [column = 0, source = 0, ...rest] of segments) {
+        line.push([column + (i === 0 ? offsetColumn : 0), source + first, ...rest])
+      }
     })
   }
   return merged
@@ -249,17 +284,23 @@ function resolveSource(source, base) {
 }
 
 /**
- * Maps frames to the project's files. `root` is the project's folder: no
- * file is read, nor named, outside it (its build folder, `.next/`, is in it).
+ * Maps frames to the project's files. `projectRoot` is the project's folder:
+ * no file is read, nor named, outside it (its build folder, `.next/`, is in
+ * it). `warn` hears why a map could not be read, never what it holds.
  * @param {string} projectRoot
+ * @param {(why: string) => void} [warn]
  */
-export function createSources(projectRoot) {
+export function createSources(projectRoot, warn = () => {}) {
   /** @type {Promise<string>} */
   let rootPromise
   const realRoot = () =>
     (rootPromise ??= realpath(projectRoot).catch(() => path.resolve(projectRoot)))
   /** Each script's map, by its URL, with when it was read. @type {Map<string, { at: number, map: Promise<Decoded | undefined> }>} */
   const kept = new Map()
+  // The reads under way, and those waiting for one to end.
+  let reading = 0
+  /** @type {(() => void)[]} */
+  const waiting = []
 
   /**
    * The map of a script on disk (a Server Component's chunk): inline, or a
@@ -280,7 +321,8 @@ export function createSources(projectRoot) {
       return undefined
     }
     if (where.protocol !== 'file:') return undefined
-    const map = await readInside(fileURLToPath(where), root)
+    const mapFile = filePath(where)
+    const map = mapFile ? await readInside(mapFile, root) : undefined
     return map && mapFrom(map.text, pathToFileURL(map.path))
   }
 
@@ -299,9 +341,30 @@ export function createSources(projectRoot) {
       if (oldest === undefined) break
       kept.delete(oldest)
     }
-    const map = read().catch(() => undefined)
+    const map = limited(read).catch((error) => {
+      // A map that breaks the decoder, or a disk that fails: a bug to see.
+      warn(`could not read the map of ${key.replace(/[?#].*$/, '')} (${reasonOf(error)})`)
+      return undefined
+    })
     kept.set(key, { at: now, map })
     return map
+  }
+
+  /**
+   * Runs `read` once fewer than MAX_READING others run.
+   * @template T
+   * @param {() => Promise<T>} read
+   */
+  async function limited(read) {
+    if (reading >= MAX_READING)
+      await new Promise((resolve) => waiting.push(() => resolve(undefined)))
+    reading++
+    try {
+      return await read()
+    } finally {
+      reading--
+      waiting.shift()?.()
+    }
   }
 
   /**
@@ -323,10 +386,18 @@ export function createSources(projectRoot) {
       } catch {
         return undefined
       }
-      if (url.protocol === 'file:') candidates.push(fileURLToPath(url))
-      else if (url.protocol === 'http:' || url.protocol === 'https:') {
+      if (url.protocol === 'file:') {
+        const file = filePath(url)
+        if (file) candidates.push(file)
+      } else if (url.protocol === 'http:' || url.protocol === 'https:') {
+        let pathname
+        try {
+          pathname = decodeURIComponent(url.pathname)
+        } catch {
+          return undefined
+        }
         // Vite serves a file outside its root under /@fs/; else the path is the project's.
-        const pathname = decodeURIComponent(url.pathname).replace(/^\/@fs\//, '/')
+        pathname = pathname.replace(/^\/@fs\//, '/')
         candidates.push(pathname, path.join(root, pathname))
       }
     }
@@ -341,13 +412,30 @@ export function createSources(projectRoot) {
 
   /**
    * Where `frame` is, the page being `origin`: a library's, the project's
-   * file and line, or none (no map, a position no map covers, a file outside
-   * the project).
+   * file and line, or none (no page asking, no map, a position no map
+   * covers, a file outside the project). Never throws: a position comes from
+   * the page, and the comment it goes with is saved anyway.
    * @param {Frame} frame
    * @param {string | undefined} origin The page's origin, the request's.
    * @returns {Promise<Place | undefined>}
    */
   async function place(frame, origin) {
+    // Only for the page it serves: a request with no page says nothing of the project's files.
+    if (!origin) return undefined
+    try {
+      return await placeFrom(frame, origin)
+    } catch (error) {
+      warn(`could not place a position (${reasonOf(error)})`)
+      return undefined
+    }
+  }
+
+  /**
+   * @param {Frame} frame
+   * @param {string} origin
+   * @returns {Promise<Place | undefined>}
+   */
+  async function placeFrom(frame, origin) {
     const { url, line, column } = frame
     if (isLibrary(url)) return { library: true }
     // React 18's _debugSource: the original file, already.
@@ -370,12 +458,13 @@ export function createSources(projectRoot) {
     }
     if (parsed.protocol === 'file:') {
       parsed.search = ''
-      const file = fileURLToPath(parsed)
+      const file = filePath(parsed)
+      if (!file) return undefined
       decoded = await mapOf(parsed.href, () => diskMap(file))
     } else if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      // Only the page it serves: what that page's own scripts are.
-      if (!origin || parsed.origin !== origin) return undefined
-      decoded = await mapOf(parsed.href, () => httpMap(parsed))
+      // What that page's own scripts are, and no other origin's.
+      if (parsed.origin !== origin) return undefined
+      decoded = await mapOf(parsed.href, () => httpMap(parsed, warn))
     } else return undefined
 
     const segments = decoded?.lines[line - 1] ?? []
@@ -391,12 +480,26 @@ export function createSources(projectRoot) {
 }
 
 /**
+ * A `file:` URL's path; none for one Node cannot take (a host, an encoded
+ * separator).
+ * @param {URL} url
+ */
+function filePath(url) {
+  try {
+    return fileURLToPath(url)
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The map of a script read over HTTP from the page's origin: inline, or at
  * a URL of that origin.
  * @param {URL} url
+ * @param {(why: string) => void} warn
  */
-async function httpMap(url) {
-  const code = await fetchText(url)
+async function httpMap(url, warn) {
+  const code = await fetchText(url, warn)
   const link = code && lastMapLink(code)
   if (!link) return undefined
   if (link.startsWith('data:')) return mapFrom(inlineMap(link), url)
@@ -408,7 +511,7 @@ async function httpMap(url) {
   }
   // Never another origin than the page's: a file may name any URL.
   if (where.origin !== url.origin) return undefined
-  return mapFrom(await fetchText(where), where)
+  return mapFrom(await fetchText(where, warn), where)
 }
 
 /** The last `sourceMappingURL` in a script: others (sourceURL, debugId) may follow it. @param {string} code */

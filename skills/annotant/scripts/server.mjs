@@ -73,7 +73,14 @@ const LOCAL_HOSTS = new Set(
 const pollMs = Number(process.env.ANNOTANT_POLL_MS ?? 5000)
 const store = createStore(project)
 // Where a React component's JSX is in the project, from the page's positions.
-const sources = createSources(project.root)
+// Why a map could not be read is said once: a page asks on every hover.
+/** @type {Set<string>} */
+const mapWarnings = new Set()
+const sources = createSources(project.root, (why) => {
+  if (mapWarnings.has(why) || mapWarnings.size > 100) return
+  mapWarnings.add(why)
+  console.error(`annotant server: ${why}`)
+})
 // The `origin` remote, read once (a change needs a restart): the widget
 // links the issues a message cites to its repository.
 const repository = originOf(project.root)
@@ -264,13 +271,18 @@ function sanitiseComponent(input) {
   const library = componentName(input.library)
   const usedIn = componentName(input.usedIn)
   const frame = parseFrame(input.frame) ? String(input.frame) : undefined
-  const usedFrame = parseFrame(input.usedFrame) ? String(input.usedFrame) : undefined
+  const usedFrame =
+    input.root === true && parseFrame(input.usedFrame)
+      ? String(input.usedFrame)
+      : undefined
+  // A root is the project's, and only a root is used somewhere.
+  const root = input.root === true && !library
   return {
     name,
-    ...(input.root === true ? { root: /** @type {const} */ (true) } : {}),
+    ...(root ? { root: /** @type {const} */ (true) } : {}),
     path: steps,
     ...(library ? { library } : {}),
-    ...(usedIn ? { usedIn } : {}),
+    ...(usedIn && root ? { usedIn } : {}),
     ...(frame ? { frame } : {}),
     ...(usedFrame ? { usedFrame } : {}),
   }

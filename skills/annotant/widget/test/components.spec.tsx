@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ElementPicker, HOVER_DWELL_MS } from '../src/overlays'
-import { componentOf, pathOf } from '../src/react'
+import { askFrames, lookupFrame } from '../src/frames'
+import { componentOf, pathOf, renderedBy } from '../src/react'
 
 // React DOM's fibers, as a dev build leaves them on the page: built by hand,
 // so each case says what React would. Positions are a Vite dev server's.
@@ -48,48 +49,83 @@ interface Spec {
   owner?: string
   /** Where its JSX is: `fn@url:line:col`. */
   at?: string
+  /** A component wrapped in `memo` (two fibers) or `forwardRef`. */
+  wrap?: 'memo' | 'forwardRef'
+  /** Written by a Server Component of this name (React 19, Next.js). */
+  server?: string
   children?: Spec[]
+}
+
+/** Where `at` points, as React 18 gives it: the original file, none in a library's (compiled without it). */
+function source18(where: string) {
+  const match = /^(.*):(\d+):(\d+)$/.exec(where)
+  if (!match || where.includes('/node_modules/')) return null
+  const [, url = '', line, column] = match
+  return {
+    fileName: `/app${url.slice(APP.length)}`,
+    lineNumber: Number(line),
+    columnNumber: Number(column),
+  }
 }
 
 /**
  * The fibers of `spec`, as React DOM would leave them: each element holds its
  * fiber, and its children elements in the DOM. Returns the root fiber.
  */
-function build(spec: Spec) {
+function build(spec: Spec, { react18 = false } = {}) {
   const byName = new Map<string, FakeFiber>()
   const owned: [FakeFiber, string][] = []
+  const fiberFor = (type: unknown, tag: number, parent: FakeFiber | null): FakeFiber => ({
+    tag,
+    type,
+    elementType: type,
+    return: parent,
+    child: null,
+    sibling: null,
+    alternate: null,
+    stateNode: null,
+    _debugOwner: null,
+  })
   const walk = (node: Spec, parent: FakeFiber | null, dom: HTMLElement | null) => {
     const host = typeof node.of === 'string' ? undefined : node.of
-    const type =
-      typeof node.of === 'string' ? named(node.of) : node.of.tagName.toLowerCase()
-    const fiber: FakeFiber = {
-      tag: host ? 5 : 0,
-      type,
-      elementType: type,
-      return: parent,
-      child: null,
-      sibling: null,
-      alternate: null,
-      stateNode: host ?? null,
-      _debugOwner: null,
-    }
+    const body = typeof node.of === 'string' ? named(node.of) : undefined
+    let fiber: FakeFiber
+    // The fiber whose render writes the children: a memo's inner one.
+    let renderer: FakeFiber
+    if (host) {
+      fiber = renderer = {
+        ...fiberFor(host.tagName.toLowerCase(), 5, parent),
+        stateNode: host,
+      }
+    } else if (node.wrap === 'forwardRef') {
+      const type = { $$typeof: Symbol.for('react.forward_ref'), render: body }
+      fiber = renderer = fiberFor(type, 11, parent)
+    } else if (node.wrap === 'memo') {
+      fiber = fiberFor({ $$typeof: Symbol.for('react.memo'), type: body }, 14, parent)
+      renderer = fiberFor(body, 0, fiber)
+      fiber.child = renderer
+    } else fiber = renderer = fiberFor(body, 0, parent)
     if (node.at) {
       const split = node.at.indexOf('@')
-      Object.assign(fiber, {
-        _debugStack: stack(node.at.slice(0, split), node.at.slice(split + 1)),
-      })
-    }
+      const [fn, where] = [node.at.slice(0, split), node.at.slice(split + 1)]
+      Object.assign(
+        fiber,
+        react18 ? { _debugSource: source18(where) } : { _debugStack: stack(fn, where) },
+      )
+    } else if (react18) Object.assign(fiber, { _debugSource: null })
     if (node.owner) owned.push([fiber, node.owner])
+    if (node.server)
+      Object.assign(fiber, { _debugOwner: { name: node.server, env: 'Server' } })
     if (host) {
       Object.assign(host, { __reactFiber$test: fiber })
       fibers.set(host, fiber)
       dom?.append(host)
-    } else if (typeof node.of === 'string') byName.set(node.of, fiber)
+    } else if (typeof node.of === 'string') byName.set(node.of, renderer)
     let last: FakeFiber | null = null
     for (const child of node.children ?? []) {
-      const built = walk(child, fiber, host ?? dom)
+      const built = walk(child, renderer, host ?? dom)
       if (last) last.sibling = built
-      else fiber.child = built
+      else renderer.child = built
       last = built
     }
     return fiber
@@ -111,7 +147,10 @@ const el = (tag: string, text = '') => {
  * a Card wrapping a `<p>` the page wrote, Radix's Switch and a button
  * inside Radix's Slot.
  */
-function cart() {
+function cart({
+  react18 = false,
+  wrap = false,
+}: { react18?: boolean; wrap?: boolean } = {}) {
   const main = el('main')
   const section = el('section')
   const h2 = el('h2', 'Your cart')
@@ -119,102 +158,107 @@ function cart() {
   const p = el('p', 'Free shipping')
   const switchButton = el('button')
   const slotted = el('button', 'Checkout')
-  build({
-    of: 'App',
-    children: [
-      {
-        of: 'CartPage',
-        owner: 'App',
-        at: `App@${APP}/src/App.tsx:9:7`,
-        children: [
-          {
-            of: main,
-            owner: 'CartPage',
-            at: `CartPage@${APP}/src/cart/CartPage.tsx:40:5`,
-            children: [
-              {
-                of: 'CartSummary',
-                owner: 'CartPage',
-                at: `CartPage@${APP}/src/cart/CartPage.tsx:51:7`,
-                children: [
-                  {
-                    of: section,
-                    owner: 'CartSummary',
-                    at: `CartSummary@${APP}/src/cart/CartSummary.tsx:7:5`,
-                    children: [
-                      {
-                        of: h2,
-                        owner: 'CartSummary',
-                        at: `CartSummary@${APP}/src/cart/CartSummary.tsx:8:7`,
-                      },
-                    ],
-                  },
-                ],
-              },
-              {
-                of: 'Card',
-                owner: 'CartPage',
-                at: `CartPage@${APP}/src/cart/CartPage.tsx:60:7`,
-                children: [
-                  {
-                    of: card,
-                    owner: 'Card',
-                    at: `Card@${APP}/src/lib/Card.tsx:3:10`,
-                    children: [
-                      {
-                        of: p,
-                        owner: 'CartPage',
-                        at: `CartPage@${APP}/src/cart/CartPage.tsx:61:9`,
-                      },
-                    ],
-                  },
-                ],
-              },
-              {
-                of: 'Switch',
-                owner: 'CartPage',
-                at: `CartPage@${APP}/src/cart/CartPage.tsx:68:7`,
-                children: [
-                  {
-                    of: 'Primitive.button',
-                    owner: 'Switch',
-                    at: `Switch@${LIB}/@radix-ui_react-switch.js:60:9`,
-                    children: [
-                      {
-                        of: switchButton,
-                        owner: 'Primitive.button',
-                        at: `Primitive.button@${LIB}/chunk-primitive.js:40:13`,
-                      },
-                    ],
-                  },
-                ],
-              },
-              {
-                of: 'Slot.Slot',
-                owner: 'CartPage',
-                at: `CartPage@${APP}/src/cart/CartPage.tsx:70:7`,
-                children: [
-                  {
-                    of: 'SlotClone',
-                    owner: 'Slot.Slot',
-                    at: `Slot@${LIB}/@radix-ui_react-slot.js:20:12`,
-                    children: [
-                      {
-                        // cloneElement keeps the stack of where the page wrote it.
-                        of: slotted,
-                        owner: 'SlotClone',
-                        at: `CartPage@${APP}/src/cart/CartPage.tsx:71:9`,
-                      },
-                    ],
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  })
+  build(
+    {
+      of: 'App',
+      children: [
+        {
+          of: 'CartPage',
+          owner: 'App',
+          at: `App@${APP}/src/App.tsx:9:7`,
+          children: [
+            {
+              of: main,
+              owner: 'CartPage',
+              at: `CartPage@${APP}/src/cart/CartPage.tsx:40:5`,
+              children: [
+                {
+                  of: 'CartSummary',
+                  ...(wrap ? { wrap: 'memo' as const } : {}),
+                  owner: 'CartPage',
+                  at: `CartPage@${APP}/src/cart/CartPage.tsx:51:7`,
+                  children: [
+                    {
+                      of: section,
+                      owner: 'CartSummary',
+                      at: `CartSummary@${APP}/src/cart/CartSummary.tsx:7:5`,
+                      children: [
+                        {
+                          of: h2,
+                          owner: 'CartSummary',
+                          at: `CartSummary@${APP}/src/cart/CartSummary.tsx:8:7`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  of: 'Card',
+                  ...(wrap ? { wrap: 'forwardRef' as const } : {}),
+                  owner: 'CartPage',
+                  at: `CartPage@${APP}/src/cart/CartPage.tsx:60:7`,
+                  children: [
+                    {
+                      of: card,
+                      owner: 'Card',
+                      at: `Card@${APP}/src/lib/Card.tsx:3:10`,
+                      children: [
+                        {
+                          of: p,
+                          owner: 'CartPage',
+                          at: `CartPage@${APP}/src/cart/CartPage.tsx:61:9`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  of: 'Switch',
+                  owner: 'CartPage',
+                  at: `CartPage@${APP}/src/cart/CartPage.tsx:68:7`,
+                  children: [
+                    {
+                      of: 'Primitive.button',
+                      owner: 'Switch',
+                      at: `Switch@${LIB}/@radix-ui_react-switch.js:60:9`,
+                      children: [
+                        {
+                          of: switchButton,
+                          owner: 'Primitive.button',
+                          at: `Primitive.button@${LIB}/chunk-primitive.js:40:13`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+                {
+                  of: 'Slot.Slot',
+                  owner: 'CartPage',
+                  at: `CartPage@${APP}/src/cart/CartPage.tsx:70:7`,
+                  children: [
+                    {
+                      of: 'SlotClone',
+                      owner: 'Slot.Slot',
+                      at: `Slot@${LIB}/@radix-ui_react-slot.js:20:12`,
+                      children: [
+                        {
+                          // cloneElement keeps the stack of where the page wrote it.
+                          of: slotted,
+                          owner: 'SlotClone',
+                          at: `CartPage@${APP}/src/cart/CartPage.tsx:71:9`,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    { react18 },
+  )
   return { main, section, h2, card, p, switchButton, slotted }
 }
 
@@ -327,6 +371,14 @@ test('without React, no component', () => {
 
 /** The cart laid out, the picker on it; `under` is what the pointer is over. */
 function picking(onPick = vi.fn()) {
+  // The server is not asked: what it would say is each test's `lookup`.
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => new Promise<never>(() => {})),
+  )
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+  })
   const page = cart()
   document.body.append(page.main)
   const boxes = new Map<Element, DOMRect>([
@@ -447,4 +499,163 @@ test('a held target is picked with Enter too', () => {
     fireEvent.keyDown(document, { key: 'Enter' })
   })
   expect(onPick).toHaveBeenCalledWith(card, expect.anything())
+})
+
+test('a memo and a forwardRef component: named once, as the reader wrote them', () => {
+  const page = cart({ wrap: true })
+  expect(labelOf(page.section)).toBe('CartPage › CartSummary › section')
+  expect(labelOf(page.h2)).toBe('CartSummary › h2')
+  expect(labelOf(page.p)).toBe('Card › p')
+  expect(componentOf(page.section, project)).toMatchObject({
+    name: 'CartSummary',
+    root: true,
+    usedIn: 'CartPage',
+    usedFrame: `${APP}/src/cart/CartPage.tsx:51:7`,
+  })
+})
+
+test("React 18: a library's JSX has no source, and its components still show as one", () => {
+  const page = cart({ react18: true })
+  expect(labelOf(page.h2)).toBe('CartSummary › h2')
+  expect(labelOf(page.switchButton)).toBe('CartPage › Switch › button')
+  expect(componentOf(page.switchButton, project)).toEqual({
+    name: 'CartPage',
+    path: ['CartPage', 'Switch'],
+    library: 'Switch',
+    frame: '/app/src/cart/CartPage.tsx:68:7',
+  })
+})
+
+test('an element a Server Component wrote: its name, and its chunk to place', () => {
+  const h3 = el('h3', 'Huila')
+  const other = el('p')
+  const layout = el('div')
+  build({
+    of: 'Layout',
+    children: [
+      {
+        of: layout,
+        owner: 'Layout',
+        at: `Layout@${APP}/app/layout.tsx:5:3`,
+        children: [
+          {
+            of: h3,
+            server: 'ProductCard',
+            at: 'ProductCard@about://React/Server/file:///app/.next/server/chunks/page.js?9:60:264',
+          },
+          { of: other, owner: 'Layout', at: `Layout@${APP}/app/layout.tsx:6:3` },
+        ],
+      },
+    ],
+  })
+  expect(labelOf(h3)).toBe('Layout › ProductCard › h3')
+  expect(componentOf(h3, project)).toMatchObject({
+    name: 'ProductCard',
+    frame: 'about://React/Server/file:///app/.next/server/chunks/page.js?9:60:264',
+  })
+})
+
+/** A bare fiber, for a tree built by hand. */
+const fiber = (
+  tag: number,
+  kind: unknown,
+  parent: FakeFiber | null,
+  node: unknown = null,
+) =>
+  ({
+    tag,
+    type: kind,
+    elementType: kind,
+    return: parent,
+    child: null,
+    sibling: null,
+    alternate: null,
+    stateNode: node,
+  }) as FakeFiber
+
+test('a fiber of an earlier render: what is on screen now is read', () => {
+  const list = el('ul')
+  const rows = [el('li', 'One'), el('li', 'Two'), el('li', 'Three')]
+  list.append(...rows)
+  const type = named('List')
+  // Two roots: the one on screen, and the earlier render's.
+  const fiberRoot = { current: null as unknown }
+  const root = fiber(3, null, null, fiberRoot)
+  const earlier = fiber(3, null, null, fiberRoot)
+  fiberRoot.current = root
+  Object.assign(root, { alternate: earlier })
+  Object.assign(earlier, { alternate: root })
+  const now = fiber(0, type, root)
+  const then = fiber(0, type, earlier)
+  Object.assign(now, { alternate: then })
+  Object.assign(then, { alternate: now })
+  root.child = now
+  earlier.child = then
+  /** `parent`'s children, one per row, the first `count`. */
+  const children = (parent: FakeFiber, count: number) => {
+    const made = rows.slice(0, count).map((row) => {
+      const li = fiber(5, 'li', parent, row)
+      Object.assign(li, {
+        _debugOwner: parent,
+        _debugStack: stack('List', `${APP}/src/List.tsx:3:5`),
+      })
+      return li
+    })
+    made.forEach((child, i) => (child.sibling = made[i + 1] ?? null))
+    parent.child = made[0] ?? null
+    return made
+  }
+  const current = children(now, 3)
+  const stale = children(then, 2)
+  stale.forEach((child, i) => {
+    Object.assign(child, { alternate: current[i] })
+    Object.assign(current[i] ?? {}, { alternate: child })
+  })
+  // React DOM keeps on each node the fiber it was created with: the earlier render's.
+  stale.forEach((child, i) => Object.assign(rows[i] ?? {}, { __reactFiber$test: child }))
+  expect(renderedBy({ fiber: then })).toHaveLength(3)
+  expect(labelOf(rows[0] ?? el('li'))).toBe('List › li')
+})
+
+test("the label's item clicked keeps the focus as the path grows, and Enter then picks it", () => {
+  const { p, main, move, click, onPick } = picking()
+  move(p, 30, 215)
+  click(item('Card'), 40, 195)
+  const button = item('CartPage')
+  button.focus()
+  // Held, CartPage renders only its <main>: App comes before it in the label.
+  click(button, 10, 195)
+  expect(screen.getByTestId('an-path').textContent).toBe('App›CartPage›main')
+  expect(document.activeElement?.textContent).toBe('CartPage')
+  act(() => {
+    fireEvent.keyDown(document.activeElement ?? document, { key: 'Enter' })
+  })
+  expect(onPick).toHaveBeenCalledWith(main, expect.anything())
+})
+
+test('a request for places that fails is asked again, later', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  const frame = `${APP}/assets/retry.js:1:1`
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  onTestFinished(() => warn.mockRestore())
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
+  )
+  await askFrames([frame])
+  expect(lookupFrame(frame)).toBeUndefined()
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(() => Promise.resolve(Response.json({ frames: [{ library: true }] }))),
+  )
+  // Too soon after the failure: not asked.
+  await askFrames([frame])
+  expect(lookupFrame(frame)).toBeUndefined()
+  vi.setSystemTime(Date.now() + 11_000)
+  await askFrames([frame])
+  expect(lookupFrame(frame)).toBe('library')
 })

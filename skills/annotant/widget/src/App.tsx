@@ -838,6 +838,22 @@ function retargetedReply(
   return { ...rest, ...target }
 }
 
+/** A message box with `picked` in place of the same element, picked before the server answered. */
+function settledIn<T extends { elements?: ReviewPickedElement[] }>(
+  current: T | undefined,
+  picked: ReviewPickedElement,
+): T | undefined {
+  if (!current?.elements) return current
+  return {
+    ...current,
+    elements: current.elements.map((element) =>
+      element.selector === picked.selector && element.route === picked.route
+        ? picked
+        : element,
+    ),
+  }
+}
+
 /** The message box being written in, when an element in the page is picked for a new comment. */
 const DRAFT = 'draft'
 
@@ -1937,17 +1953,28 @@ export default function App({ root }: { root: Element }) {
 
   /** An element pointed at in the page, as a new comment's message holds it: on the page it is on. */
   const pickedOf = useCallback(
-    (element: Element, held?: HeldComponent): ReviewPickedElement | undefined => {
+    (
+      element: Element,
+      held?: HeldComponent,
+      settled?: (picked: ReviewPickedElement) => void,
+    ): ReviewPickedElement | undefined => {
       const { element: found } = anchorFromElement(root, element)
       if (!found) return undefined
+      const pickedOn = window.location.pathname
       // Its React component, on a dev server: the chip shows its file once the server placed it.
-      const component = componentOf(element, lookupFrame, held)
-      if (component) askFrames([component.frame, component.usedFrame])
-      return {
-        ...found,
-        ...(component ? { component } : {}),
-        route: window.location.pathname,
+      const pending = new Set<string>()
+      const component = componentOf(element, lookupFrame, held, pending)
+      if (component) pending.add(component.frame ?? '').add(component.usedFrame ?? '')
+      // Which of its positions are a library's decides the component named: read again once known.
+      const settle = async () => {
+        await askFrames([...pending])
+        const known = componentOf(element, lookupFrame, held)
+        if (settled && known && JSON.stringify(known) !== JSON.stringify(component)) {
+          settled({ ...found, component: known, route: pickedOn })
+        }
       }
+      void settle()
+      return { ...found, ...(component ? { component } : {}), route: pickedOn }
     },
     [root],
   )
@@ -1955,7 +1982,9 @@ export default function App({ root }: { root: Element }) {
   // Pointing at an element is a shortcut: a draft whose message box holds it.
   const pickElement = useCallback(
     (element: Element, held?: HeldComponent) => {
-      const added = pickedOf(element, held)
+      const added = pickedOf(element, held, (settled) =>
+        setDraft((current) => settledIn(current, settled)),
+      )
       if (!kept) {
         startDraft(PAGE_LEVEL, '', undefined, added && [added])
         return
@@ -2157,7 +2186,13 @@ export default function App({ root }: { root: Element }) {
   const attachElement = useCallback(
     (element: Element, held?: HeldComponent) => {
       setAttachingTo(undefined)
-      const added = pickedOf(element, held)
+      const added = pickedOf(element, held, (settled) => {
+        if (writingIn === DRAFT) {
+          setDraft((current) => settledIn(current, settled))
+        } else if (writingIn) {
+          editReply(writingIn, (current) => settledIn(current, settled))
+        }
+      })
       if (!added) return
       if (writingIn === DRAFT) {
         setDraft((current) => current && { ...untargeted(current), elements: [added] })

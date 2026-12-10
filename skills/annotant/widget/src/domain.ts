@@ -26,19 +26,20 @@ export interface ReviewElement {
  * project-relative, and keeps no frame.
  */
 export interface ReviewComponent {
-  /** The component whose code writes the element (the project's). */
+  /** The component whose code writes the element (the project's); with `root`, the one picked. */
   name: string
   /** The element is that component's root. */
   root?: true
   /** The components around it, outer first, as the outline's label shows them. */
   path: string[]
-  /** `file:line` of the element's JSX, or of the library's use; the file alone when the line is unknown. */
+  /** `file:line` of the element's JSX (a root's: the component's first), or of the library's use; the file alone when the line is unknown. */
   source?: string
   /** A root's: the component that uses it, and where. */
   usedIn?: string
   usedAt?: string
   /** The outermost library component the element is from, used in `name`. */
   library?: string
+  /** The served positions of `source` and `usedAt`, which the server maps and drops. */
   frame?: string
   usedFrame?: string
 }

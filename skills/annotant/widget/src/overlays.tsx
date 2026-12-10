@@ -763,7 +763,8 @@ const coveredByHeld = (held: Held) =>
  * sibling (left, right), and Enter picks the element outlined: one hard to
  * hover can still be chosen. On a React dev server, its label is the path of
  * components to the element: hovering one highlights what it renders,
- * clicking it makes it the target, held while the pointer stays inside.
+ * clicking it makes it the target, held while the pointer stays inside; a
+ * click inside it, or Enter, then picks that target.
  */
 export function ElementPicker({
   root,
@@ -959,7 +960,7 @@ export function ElementPicker({
   const path = shown ? pathOf(shown, lookupFrame, current?.component) : undefined
   const pending = path?.pending.join('\n') ?? ''
   useEffect(() => {
-    if (pending) askFrames(pending.split('\n'))
+    if (pending) void askFrames(pending.split('\n'))
   }, [pending])
   const components = !!path?.items.some((item) => item.component)
   const previewed = preview && previewOf(preview)
@@ -987,8 +988,15 @@ export function ElementPicker({
           >
             {components && path
               ? path.items.map((item, i) => (
-                  // oxlint-disable-next-line react/no-array-index-key -- a path's items are its places
-                  <Fragment key={i}>
+                  // Keyed by name: climbing adds items before, the tag goes after,
+                  // and the item clicked keeps its button, its focus with it (Enter then picks).
+                  <Fragment
+                    key={
+                      item.element
+                        ? ''
+                        : `${item.name}#${path.items.slice(0, i).filter((other) => other.name === item.name).length}`
+                    }
+                  >
                     {i > 0 && <span className="an-path-sep">›</span>}
                     {item.component || item.element ? (
                       <button
