@@ -65,7 +65,12 @@ of the reader's last message.
    too, are elements they picked in the page with it, like the anchor's
    `element`, each with the
    `route` of the page it was on: "this one too" means them; find them in
-   the code. A reply's `area` is an area they drew, or lines, with it, like
+   the code. In a React app, an element may carry an object
+   saying what wrote it: its `name`, and its `source`, `file:line` relative
+   to the project: open that file first, and fall back to searching for the
+   selector and the text when it is missing or does not hold the element;
+   `usedAt` is where a `root` is used, and `library` the library's part it
+   comes from (`Switch`), used at `source`. A reply's `area` is an area they drew, or lines, with it, like
    the anchor's `area`, with its `route`. A `cancellation` field lists files an earlier,
    stopped agent left changed: keep, finish or revert them to match the
    current text. When the element is unclear, look at the page on `devUrl`

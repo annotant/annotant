@@ -15,6 +15,7 @@ const IMAGES = new URL('api/images/', new URL('.', import.meta.url)).href
 const HEALTH = new URL('api/health', new URL('.', import.meta.url)).href
 const GIT = new URL('api/git', new URL('.', import.meta.url)).href
 const SETTINGS = new URL('api/settings', new URL('.', import.meta.url)).href
+const FRAMES = new URL('api/frames', new URL('.', import.meta.url)).href
 const RELEASE = new URL('api/release', new URL('.', import.meta.url)).href
 // The server pushes its changes: this reload only catches what a dropped
 // stream missed.
@@ -451,6 +452,23 @@ export async function updateComment(
   changed()
   return comment
 }
+
+/**
+ * Where a served position of the page's code (`url:line:column`, a React
+ * component's JSX) is in the project, as the server maps it: in a library, or
+ * at `source` (`file:line`, project-relative); nothing when it cannot tell.
+ */
+export interface FramePlace {
+  library?: true
+  source?: string
+}
+
+/** The places of `frames`, in their order. */
+export const mapFrames = (frames: string[]) =>
+  request<{ frames: (FramePlace | null)[] }>(FRAMES, {
+    method: 'POST',
+    body: JSON.stringify({ frames }),
+  })
 
 /** Where the server serves image `name` of comment `id`. */
 export const imageUrl = (id: string, name: string) =>
