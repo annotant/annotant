@@ -1475,6 +1475,75 @@ test('takes a comment of the elements the reader picked alone, and tells the hoo
   assert.match(event, / page-level body="" elements=\["<h1> Cart on \/help"\]$/)
 })
 
+test("places a picked element's React component in the project, and tells the hooks", async () => {
+  await mkdir(path.join(root, 'src', 'cart'), { recursive: true })
+  await writeFile(path.join(root, 'src', 'cart', 'CartSummary.tsx'), 'export {}\n')
+  await writeFile(path.join(root, 'src', 'cart', 'CartPage.tsx'), 'export {}\n')
+  const section = {
+    selector: 'section',
+    tag: 'section',
+    text: 'Your cart',
+    html: '<section>Your cart</section>',
+    route: '/cart',
+    component: {
+      name: 'CartSummary',
+      root: true,
+      // A name that is no identifier is dropped, as a source the widget wrote.
+      path: ['CartPage', 'CartSummary', '<b>'],
+      source: '/etc/hosts',
+      // React 18's positions: the original files already.
+      frame: `${root}/src/cart/CartSummary.tsx:7:5`,
+      usedIn: 'CartPage',
+      usedFrame: `${root}/src/cart/CartPage.tsx:51:7`,
+    },
+  }
+  const printed = output.length
+  const created = await json(
+    await post(JSON.stringify({ route: '/cart', body: 'Tighter', elements: [section] })),
+  )
+  assert.deepEqual(created.messages[0].elements[0].component, {
+    name: 'CartSummary',
+    root: true,
+    path: ['CartPage', 'CartSummary'],
+    usedIn: 'CartPage',
+    source: 'src/cart/CartSummary.tsx:7',
+    usedAt: 'src/cart/CartPage.tsx:51',
+  })
+  const event = await nextLine(`NEW ${created.id} `, printed)
+  assert.match(
+    event,
+    / elements=\["<section> Your cart in CartSummary \(src\/cart\/CartSummary.tsx:7\)"\]$/,
+  )
+})
+
+test('tells the picker where positions are: in a library, in a file, or unknown', async () => {
+  await mkdir(path.join(root, 'src', 'cart'), { recursive: true })
+  await writeFile(path.join(root, 'src', 'cart', 'CartSummary.tsx'), 'export {}\n')
+  const response = await fetch(`${base}/api/frames`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      frames: [
+        `${root}/src/cart/CartSummary.tsx:7:5`,
+        'http://localhost:5173/node_modules/.vite/deps/x.js:1:1',
+        'nothing',
+        '/etc/hosts:1:1',
+        // A page's own script, but no page sent the request: not read.
+        'http://localhost:5173/src/a.tsx:1:1',
+      ],
+    }),
+  })
+  assert.deepEqual(await json(response), {
+    frames: [
+      { source: 'src/cart/CartSummary.tsx:7' },
+      { library: true },
+      null,
+      null,
+      null,
+    ],
+  })
+})
+
 test('takes the area the reader drew with a reply, and tells the hooks', async () => {
   const created = await json(
     await post(JSON.stringify({ route: '/cart', body: 'Bigger' })),

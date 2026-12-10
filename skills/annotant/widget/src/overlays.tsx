@@ -38,6 +38,14 @@ import { type Clipper, clipOf, clippersOf, type Edges, within } from './clips'
 import { setInlineStyle } from './inline'
 import { RAINBOW, RAINBOW_PERIOD, REDUCED_MOTION, scrollBehavior } from './styles'
 import { fieldOf } from './shortcuts'
+import { askFrames, lookupFrame, useFrames } from './frames'
+import {
+  type HeldComponent,
+  type PathItem,
+  firstElementOf,
+  renderedBy,
+  pathOf,
+} from './react'
 import { pageIsDark } from './theme'
 import { Icon, type IconName } from './components'
 
@@ -716,11 +724,46 @@ function stepFrom(root: Element, from: Element | undefined, key: string) {
 const ARROWS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'])
 
 /**
+ * How far below the label the pointer may go, on its way to it, without the
+ * target changing: a small element crossed there does not take it.
+ */
+const LABEL_BAND = 6
+
+/** The box around `rects`, in viewport pixels. */
+function unionOf(rects: DOMRect[]): DOMRect | undefined {
+  const shown = rects.filter((rect) => rect.width > 0 || rect.height > 0)
+  if (!shown.length) return undefined
+  const left = Math.min(...shown.map((rect) => rect.left))
+  const top = Math.min(...shown.map((rect) => rect.top))
+  const right = Math.max(...shown.map((rect) => rect.right))
+  const bottom = Math.max(...shown.map((rect) => rect.bottom))
+  return new DOMRect(left, top, right - left, bottom - top)
+}
+
+const holds = (rect: DOMRect | undefined, x: number, y: number) =>
+  !!rect && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+
+/** A target the reader chose in the label: a component (all it renders), or an element. */
+interface Held {
+  /** The element picked for it: the component's first. */
+  element: Element
+  component?: HeldComponent
+}
+
+/** The elements a held target covers. */
+const coveredByHeld = (held: Held) =>
+  held.component
+    ? renderedBy(held.component).filter((element) => element.isConnected)
+    : [held.element]
+
+/**
  * Dashed outline follows the pointer, gliding from one element to the next
  * once the pointer stays on it; a click picks the element, Escape cancels.
  * The arrow keys move it too, to the parent (up), the first child (down) or a
  * sibling (left, right), and Enter picks the element outlined: one hard to
- * hover can still be chosen.
+ * hover can still be chosen. On a React dev server, its label is the path of
+ * components to the element: hovering one highlights what it renders,
+ * clicking it makes it the target, held while the pointer stays inside.
  */
 export function ElementPicker({
   root,
@@ -730,7 +773,7 @@ export function ElementPicker({
 }: {
   root: Element
   hint?: string
-  onPick: (element: Element) => void
+  onPick: (element: Element, component?: HeldComponent) => void
   onCancel: () => void
 }) {
   // The last element hovered: the outline stays on it, faded out, until the next.
@@ -740,6 +783,19 @@ export function ElementPicker({
   // After a scroll, the outline stays on its element: it moves at once.
   const [scrolled, setScrolled] = useState(false)
   const [, setTick] = useState(0)
+  // The target chosen in the label, and the label's item hovered or focused.
+  const [held, setHeldState] = useState<Held>()
+  const [preview, setPreview] = useState<PathItem>()
+  const heldRef = useRef<Held>(undefined)
+  const labelRef = useRef<HTMLDivElement>(null)
+  // Drawn again when the server places positions: the path is read again.
+  useFrames()
+
+  const setHeld = useCallback((next: Held | undefined) => {
+    heldRef.current = next
+    setHeldState(next)
+    setPreview(undefined)
+  }, [])
 
   useEffect(() => {
     // The element the pointer is on, until it has stayed there long enough.
@@ -760,7 +816,41 @@ export function ElementPicker({
         ? element
         : undefined
     }
+    /** The label, and a band under it: the way to it. */
+    const onLabel = (x: number, y: number) => {
+      const label = labelRef.current?.getBoundingClientRect()
+      if (!label?.width) return false
+      return holds(
+        new DOMRect(label.left, label.top, label.width, label.height + LABEL_BAND),
+        x,
+        y,
+      )
+    }
+    const insideHeld = (x: number, y: number) => {
+      const current = heldRef.current
+      return (
+        !!current &&
+        holds(
+          unionOf(
+            coveredByHeld(current).map((element) => element.getBoundingClientRect()),
+          ),
+          x,
+          y,
+        )
+      )
+    }
     const onMove = (event: MouseEvent) => {
+      // On the label, or on the way to it, the target stays.
+      if (onLabel(event.clientX, event.clientY)) {
+        clearTimeout(dwell)
+        next = undefined
+        return
+      }
+      // A target chosen in the label holds while the pointer stays inside it.
+      if (heldRef.current) {
+        if (insideHeld(event.clientX, event.clientY)) return
+        setHeld(undefined)
+      }
       const element = target(event)
       if (element === next) return
       next = element
@@ -784,7 +874,14 @@ export function ElementPicker({
       if (!element) return
       event.preventDefault()
       event.stopPropagation()
-      if (event.type === 'click') onPick(element)
+      if (event.type !== 'click') return
+      // Held, a click inside it picks it, not the child under the pointer.
+      const current = heldRef.current
+      if (current?.component && insideHeld(event.clientX, event.clientY)) {
+        onPick(current.element, current.component)
+      } else if (current && insideHeld(event.clientX, event.clientY))
+        onPick(current.element)
+      else onPick(element)
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') return onCancel()
@@ -792,24 +889,37 @@ export function ElementPicker({
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
       if (event.defaultPrevented || fieldOf(event)) return
       if (event.key === 'Enter') {
+        const [focused] = event.composedPath()
+        const current = heldRef.current
+        // The label's current item, focused, picks the target it holds.
+        const onCurrent =
+          focused instanceof HTMLElement && focused.dataset['current'] !== undefined
         // What has the focus keeps its Enter, the dock's Cancel among them, unless the
         // arrows moved the outline since the focus came to it.
-        const [focused] = event.composedPath()
-        if (!byKeys && focused instanceof Element && focused !== document.body) return
-        const element = outlined
+        if (
+          !onCurrent &&
+          !byKeys &&
+          focused instanceof Element &&
+          focused !== document.body
+        ) {
+          return
+        }
+        const element = current?.element ?? outlined
         if (!element?.isConnected) return
         event.preventDefault()
-        onPick(element)
+        if (current?.component) onPick(element, current.component)
+        else onPick(element)
         return
       }
       if (!ARROWS.has(event.key)) return
       event.preventDefault()
-      const element = stepFrom(root, outlined, event.key)
+      const element = stepFrom(root, heldRef.current?.element ?? outlined, event.key)
       if (!element) return
       clearTimeout(dwell)
       next = undefined
       outlined = element
       byKeys = true
+      setHeld(undefined)
       element.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() })
       setHovered(element)
       setOver(true)
@@ -837,11 +947,22 @@ export function ElementPicker({
       document.removeEventListener('scroll', onScroll, true)
       restoreCursor()
     }
-  }, [root, onPick, onCancel])
+  }, [root, onPick, onCancel, setHeld])
 
   // An element gone from the page has no box: the outline leaves with it.
-  const shown = hovered?.isConnected ? hovered : undefined
-  const rect = shown?.getBoundingClientRect()
+  const current = held?.element.isConnected ? held : undefined
+  const shown = current?.element ?? (hovered?.isConnected ? hovered : undefined)
+  const covered = current ? coveredByHeld(current) : shown ? [shown] : []
+  const rect =
+    unionOf(covered.map((element) => element.getBoundingClientRect())) ??
+    shown?.getBoundingClientRect()
+  const path = shown ? pathOf(shown, lookupFrame, current?.component) : undefined
+  const pending = path?.pending.join('\n') ?? ''
+  useEffect(() => {
+    if (pending) askFrames(pending.split('\n'))
+  }, [pending])
+  const components = !!path?.items.some((item) => item.component)
+  const previewed = preview && previewOf(preview)
   return (
     <>
       <div className="an-hint">{hint}</div>
@@ -849,20 +970,83 @@ export function ElementPicker({
         <div
           className="an-hover"
           data-instant={scrolled || undefined}
-          data-hidden={!over || undefined}
+          data-hidden={(!over && !current) || undefined}
           style={{
             transform: `translate(${rect.left}px, ${rect.top}px)`,
             width: rect.width,
             height: rect.height,
             // Its shape too: the outline morphs to its rounded corners.
-            ...cornersOf(shown),
+            ...(covered.length === 1 ? cornersOf(shown) : {}),
           }}
         >
-          <span>{shown.tagName.toLowerCase()}</span>
+          <div
+            ref={labelRef}
+            className="an-path"
+            data-testid="an-path"
+            data-interactive={components || undefined}
+          >
+            {components && path
+              ? path.items.map((item, i) => (
+                  // oxlint-disable-next-line react/no-array-index-key -- a path's items are its places
+                  <Fragment key={i}>
+                    {i > 0 && <span className="an-path-sep">›</span>}
+                    {item.component || item.element ? (
+                      <button
+                        type="button"
+                        data-current={item.current || undefined}
+                        onMouseEnter={() => setPreview(item)}
+                        onMouseLeave={() => setPreview(undefined)}
+                        onFocus={() => setPreview(item)}
+                        onBlur={() => setPreview(undefined)}
+                        onClick={() => {
+                          if (item.current) return
+                          const element = item.component
+                            ? firstElementOf(item.component)
+                            : item.element
+                          if (!element) return
+                          setHeld(
+                            item.component
+                              ? { element, component: item.component }
+                              : { element },
+                          )
+                        }}
+                      >
+                        {item.name}
+                      </button>
+                    ) : (
+                      <span>{item.name}</span>
+                    )}
+                  </Fragment>
+                ))
+              : shown.tagName.toLowerCase()}
+          </div>
         </div>
       )}
+      {previewed?.map(({ element, box }, i) => (
+        <div
+          // oxlint-disable-next-line react/no-array-index-key -- redrawn whole on each hover
+          key={i}
+          className="an-component-box"
+          data-testid="an-component-box"
+          style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+        >
+          {i === 0 && <span>{preview?.name ?? element.tagName.toLowerCase()}</span>}
+        </div>
+      ))}
     </>
   )
+}
+
+/** What a label's item highlights: every element its component renders, or the element. */
+function previewOf(item: PathItem) {
+  const elements = item.component
+    ? renderedBy(item.component)
+    : item.element
+      ? [item.element]
+      : []
+  return elements
+    .filter((element) => element.isConnected)
+    .map((element) => ({ element, box: element.getBoundingClientRect() }))
 }
 
 /** Under this many pixels a side, a drag is a slip, not an area. */

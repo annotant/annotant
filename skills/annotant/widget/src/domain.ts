@@ -15,6 +15,32 @@ export interface ReviewElement {
   text: string
   /** Outer HTML, whitespace-collapsed and truncated, for a human reader. */
   html: string
+  /** The React component it belongs to, on a dev server; none without React. */
+  component?: ReviewComponent
+}
+
+/**
+ * The React component of a picked element, as lib/format.mjs defines it. The
+ * widget sends the served positions of its JSX (`frame`, `usedFrame`:
+ * `url:line:column`); the server turns them into `source` and `usedAt`,
+ * project-relative, and keeps no frame.
+ */
+export interface ReviewComponent {
+  /** The component whose code writes the element (the project's). */
+  name: string
+  /** The element is that component's root. */
+  root?: true
+  /** The components around it, outer first, as the outline's label shows them. */
+  path: string[]
+  /** `file:line` of the element's JSX, or of the library's use; the file alone when the line is unknown. */
+  source?: string
+  /** A root's: the component that uses it, and where. */
+  usedIn?: string
+  usedAt?: string
+  /** The outermost library component the element is from, used in `name`. */
+  library?: string
+  frame?: string
+  usedFrame?: string
 }
 
 /**

@@ -461,6 +461,7 @@ ${COMPONENTS_CSS}
 .an-element { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%; margin: 0 -4px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; font-size: 13px; line-height: inherit; text-align: left; color: var(--cb-muted); cursor: pointer; }
 .an-element:hover, .an-element:focus-visible { background: var(--cb-surface-2); }
 .an-element code { color: var(--cb-accent); }
+.an-element .an-element-path, .an-target-title .an-element-path { flex-shrink: 0; max-width: 60%; color: var(--cb-muted); }
 .an-element span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .an-area-chip svg { flex-shrink: 0; align-self: center; width: 14px; height: 14px; color: var(--cb-accent); }
 .an-area-chip code { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -490,7 +491,16 @@ ${COMPONENTS_CSS}
 .an-hover[data-instant] { transition: none; }
 .an-hover[data-hidden] { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .an-hover { transition: none; animation: none; } }
-.an-hover span { position: absolute; top: -22px; left: -2px; padding: 1px 4px; border-radius: 3px; background: var(--cb-accent); color: var(--cb-on-accent); font: 12px var(--cb-mono); white-space: nowrap; }
+.an-path { position: absolute; top: -22px; left: -2px; display: flex; align-items: baseline; gap: 2px; padding: 1px 4px; border-radius: 3px; background: var(--cb-accent); color: var(--cb-on-accent); font: 12px var(--cb-mono); white-space: nowrap; }
+/* A path of components takes the pointer: each is a button. */
+.an-path[data-interactive] { pointer-events: auto; cursor: default; }
+.an-path button { padding: 0 2px; border: 0; border-radius: 2px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.an-path button:hover, .an-path button:focus-visible { background: rgba(255, 255, 255, .22); outline: none; }
+.an-path button[data-current] { font-weight: 700; cursor: default; }
+.an-path-sep { opacity: .7; }
+/* What a component of the path renders, while its item is hovered: light, its name in a corner. */
+.an-component-box { position: fixed; pointer-events: none; border: 1px solid rgba(var(--cb-accent-rgb), .7); border-radius: 2px; background: rgba(var(--cb-accent-rgb), .06); }
+.an-component-box span { position: absolute; right: -1px; bottom: 100%; padding: 0 4px; border-radius: 2px 2px 0 0; background: rgba(var(--cb-accent-rgb), .85); color: var(--cb-on-accent); font: 10px var(--cb-mono); white-space: nowrap; }
 /* A drawn area: square corners; its outline is dashed, where an element's is solid. */
 .an-outline--area, .an-mark--area { border-radius: 2px; }
 .an-outline--area { border-style: dashed; }

@@ -49,6 +49,7 @@ import {
   type ReviewMessage,
   type ReviewNode,
   type ReviewPickedArea,
+  type ReviewComponent,
   type ReviewPickedElement,
   type ReviewProgress,
   type Status,
@@ -88,6 +89,8 @@ import {
   writeLayout,
 } from './layout'
 import { setInlineStyle } from './inline'
+import { askFrames, lookupFrame, sourceOf, useFrames } from './frames'
+import { type HeldComponent, componentOf } from './react'
 import { clearHighlights, paintHighlights, scrollToComment } from './highlights'
 import {
   AreaDrawer,
@@ -885,8 +888,19 @@ const isPoint = (value: unknown) =>
   isFields(value) && isNumber(value['x']) && isNumber(value['y'])
 const isNode = (value: unknown) =>
   isFields(value) && isText(value['selector']) && isText(value['tag'])
+const isOptionalText = (value: unknown) => value === undefined || isText(value)
+const isComponent = (value: unknown) =>
+  isFields(value) &&
+  isText(value['name']) &&
+  isList(value['path'], isText) &&
+  ['source', 'usedIn', 'usedAt', 'library', 'frame', 'usedFrame'].every((field) =>
+    isOptionalText(value[field]),
+  )
 const isPicked = (value: unknown) =>
-  isNode(value) && isFields(value) && isText(value['route'])
+  isNode(value) &&
+  isFields(value) &&
+  isText(value['route']) &&
+  (value['component'] === undefined || isComponent(value['component']))
 const isArea = (value: unknown) =>
   isFields(value) &&
   ['top', 'left', 'width', 'height'].every((side) => isNumber(value[side])) &&
@@ -1246,6 +1260,31 @@ function focusedElement() {
   return focused instanceof HTMLElement && focused !== document.body ? focused : undefined
 }
 
+/**
+ * An element chip's title, with a React component: the whole chain, the file,
+ * where a root is used, and for a library's element where the project uses
+ * that library; then the selector.
+ */
+function componentTitle(
+  component: ReviewComponent,
+  tag: string,
+  source: string | undefined,
+  usedAt: string | undefined,
+  selector: string,
+) {
+  const { name, library, usedIn } = component
+  return [
+    [...component.path, `<${tag}>`].join(' › '),
+    library
+      ? `${library}, a library's, used in ${name}${source ? ` at ${source}` : ''}`
+      : `In ${name}${source ? ` at ${source}` : ''}`,
+    usedIn && `${name} is used in ${usedIn}${usedAt ? ` at ${usedAt}` : ''}`,
+    selector,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
 export default function App({ root }: { root: Element }) {
   const route = useRoute()
   const {
@@ -1256,6 +1295,8 @@ export default function App({ root }: { root: Element }) {
     editorIgnored,
   } = useServerSettings()
   const dark = useDark(theme)
+  // The chips show a picked element's file once the server placed it.
+  useFrames()
   const [saved] = useState(() => readSession<UiState>(UI_KEY))
   const [open, setOpen] = useState(saved?.open ?? false)
   // Where the agents write: shown at the panel's foot while it is open, except
@@ -1896,17 +1937,25 @@ export default function App({ root }: { root: Element }) {
 
   /** An element pointed at in the page, as a new comment's message holds it: on the page it is on. */
   const pickedOf = useCallback(
-    (element: Element): ReviewPickedElement | undefined => {
+    (element: Element, held?: HeldComponent): ReviewPickedElement | undefined => {
       const { element: found } = anchorFromElement(root, element)
-      return found && { ...found, route: window.location.pathname }
+      if (!found) return undefined
+      // Its React component, on a dev server: the chip shows its file once the server placed it.
+      const component = componentOf(element, lookupFrame, held)
+      if (component) askFrames([component.frame, component.usedFrame])
+      return {
+        ...found,
+        ...(component ? { component } : {}),
+        route: window.location.pathname,
+      }
     },
     [root],
   )
 
   // Pointing at an element is a shortcut: a draft whose message box holds it.
   const pickElement = useCallback(
-    (element: Element) => {
-      const added = pickedOf(element)
+    (element: Element, held?: HeldComponent) => {
+      const added = pickedOf(element, held)
       if (!kept) {
         startDraft(PAGE_LEVEL, '', undefined, added && [added])
         return
@@ -2106,9 +2155,9 @@ export default function App({ root }: { root: Element }) {
 
   /** The element picked is the message's target, in place of the one it had. */
   const attachElement = useCallback(
-    (element: Element) => {
+    (element: Element, held?: HeldComponent) => {
       setAttachingTo(undefined)
-      const added = pickedOf(element)
+      const added = pickedOf(element, held)
       if (!added) return
       if (writingIn === DRAFT) {
         setDraft((current) => current && { ...untargeted(current), elements: [added] })
@@ -2144,19 +2193,31 @@ export default function App({ root }: { root: Element }) {
         setTarget(
           onThisPage ? elementFromAnchor(root, { ...PAGE_LEVEL, element }) : undefined,
         )
+      // Its React component: the path before its tag, its file in place of its selector.
+      const { component } = element
+      const source = component && (component.source ?? sourceOf(component.frame))
+      const usedAt = component && (component.usedAt ?? sourceOf(component.usedFrame))
       return (
         <div
           className="an-target"
           data-testid="an-picked"
+          title={
+            component
+              ? componentTitle(component, element.tag, source, usedAt, element.selector)
+              : undefined
+          }
           onMouseEnter={show}
           onMouseLeave={() => setTarget(undefined)}
         >
           <div className="an-target-text">
             <span className="an-target-title">
+              {component?.path.length ? (
+                <span className="an-element-path">{component.path.join(' › ')} ›</span>
+              ) : null}
               <code>&lt;{element.tag}&gt;</code>
               <span>{element.text || element.selector}</span>
             </span>
-            <span className="an-target-detail">{element.selector}</span>
+            <span className="an-target-detail">{source ?? element.selector}</span>
           </div>
           <Button
             small
@@ -2597,11 +2658,17 @@ export default function App({ root }: { root: Element }) {
     if (!anchor.element) return null
     const onThisPage = !href || appUrl(href)?.pathname === route
     const show = () => setTarget(onThisPage ? elementFromAnchor(root, anchor) : undefined)
+    const { component, tag, text, selector } = anchor.element
+    // The server's, once sent; while written, as the server placed it for the picker.
+    const source = component && (component.source ?? sourceOf(component.frame))
+    const usedAt = component && (component.usedAt ?? sourceOf(component.usedFrame))
     return (
       <button
         type="button"
         className="an-element"
-        title={anchor.element.selector}
+        title={
+          component ? componentTitle(component, tag, source, usedAt, selector) : selector
+        }
         data-testid="an-element"
         onMouseEnter={show}
         onMouseLeave={() => setTarget(undefined)}
@@ -2614,8 +2681,11 @@ export default function App({ root }: { root: Element }) {
           goToPage(href, anchor, id)
         }}
       >
-        <code>&lt;{anchor.element.tag}&gt;</code>
-        <span>{anchor.element.text || anchor.element.selector}</span>
+        {component?.path.length ? (
+          <span className="an-element-path">{component.path.join(' › ')} ›</span>
+        ) : null}
+        <code>&lt;{tag}&gt;</code>
+        <span>{source ? `· ${source}` : text || selector}</span>
       </button>
     )
   }

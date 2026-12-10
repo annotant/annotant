@@ -49,9 +49,31 @@ export const TRANSITIONS = {
 export const COMPLEXITIES = ['trivial', 'standard', 'hard']
 
 /**
- * @typedef {AreaNode & { html: string }} Element `selector` is from `body`,
- * unique when it was recorded; `text` and `html` (the outer HTML) are
- * whitespace-collapsed and truncated.
+ * The React component of a picked element, read on a dev server (#351):
+ * `name`, the component whose code writes the element's JSX (for a library's
+ * element, the project's component that uses the library); `root` when the
+ * element is that component's root; `path`, the components around the element,
+ * outer first, as the widget's outline showed them; `source`, the
+ * project-relative `file:line` of the JSX (the file alone when its line is
+ * unknown, Next.js on webpack); a root's `usedIn`, the component that uses
+ * it, and `usedAt`, where; `library`, the outermost library component the
+ * element is from. The server writes `source` and `usedAt` from the page's
+ * positions, mapped through the scripts' source maps.
+ * @typedef {object} Component
+ * @property {string} name
+ * @property {true} [root]
+ * @property {string[]} path
+ * @property {string} [source]
+ * @property {string} [usedIn]
+ * @property {string} [usedAt]
+ * @property {string} [library]
+ */
+
+/**
+ * @typedef {AreaNode & { html: string, component?: Component }} Element
+ * `selector` is from `body`, unique when it was recorded; `text` and `html`
+ * (the outer HTML) are whitespace-collapsed and truncated; `component` on a
+ * React dev server only.
  */
 
 /**

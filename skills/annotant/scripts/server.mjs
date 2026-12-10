@@ -35,6 +35,7 @@ import {
   parseImages,
 } from './lib/images.mjs'
 import { MAX_PICKED, openingOf, sentKey } from './lib/format.mjs'
+import { MAX_FRAMES, createSources, parseFrame, sourceText } from './lib/sources.mjs'
 import { AGENT_ID, TOOL_ID, findAgentPrompt, findToolCall } from './lib/transcripts.mjs'
 import {
   APP_ROUTE,
@@ -71,6 +72,8 @@ const LOCAL_HOSTS = new Set(
 // (some Docker, network or WSL ones).
 const pollMs = Number(process.env.ANNOTANT_POLL_MS ?? 5000)
 const store = createStore(project)
+// Where a React component's JSX is in the project, from the page's positions.
+const sources = createSources(project.root)
 // The `origin` remote, read once (a change needs a restart): the widget
 // links the issues a message cites to its repository.
 const repository = originOf(project.root)
@@ -234,15 +237,93 @@ function sanitiseNode(node, textLength) {
   }
 }
 
+/** The most components a path keeps, the outer ones dropped first. */
+const MAX_PATH = 20
+
+/**
+ * A component's name, as React gives it: an identifier, maybe dotted
+ * (`Primitive.button`); none else, as it goes on the hooks' line.
+ * @param {unknown} value
+ */
+const componentName = (value) =>
+  typeof value === 'string' && /^[\w$][\w$.:-]{0,99}$/.test(value) ? value : undefined
+
+/**
+ * A picked element's React component as the widget sends it, with the served
+ * positions (`frame`, `usedFrame`) `placeComponent` turns into files.
+ * @param {any} input
+ * @returns {import('./lib/format.mjs').Component & { frame?: string, usedFrame?: string } | undefined}
+ */
+function sanitiseComponent(input) {
+  const name = componentName(input?.name)
+  if (!name) return undefined
+  const steps = (Array.isArray(input.path) ? input.path : [])
+    .map(componentName)
+    .filter((step) => step !== undefined)
+    .slice(-MAX_PATH)
+  const library = componentName(input.library)
+  const usedIn = componentName(input.usedIn)
+  const frame = parseFrame(input.frame) ? String(input.frame) : undefined
+  const usedFrame = parseFrame(input.usedFrame) ? String(input.usedFrame) : undefined
+  return {
+    name,
+    ...(input.root === true ? { root: /** @type {const} */ (true) } : {}),
+    path: steps,
+    ...(library ? { library } : {}),
+    ...(usedIn ? { usedIn } : {}),
+    ...(frame ? { frame } : {}),
+    ...(usedFrame ? { usedFrame } : {}),
+  }
+}
+
 /** @param {any} element */
 function sanitiseElement(element) {
   const node = sanitiseNode(element, 200)
+  const component = node && sanitiseComponent(element.component)
   return (
     node && {
       ...node,
       html: redactHtml(normaliseQuote(String(element.html ?? '')).slice(0, 600)),
+      ...(component ? { component } : {}),
     }
   )
+}
+
+/**
+ * Where a served position is in the project, as a comment writes it
+ * (`src/x.tsx:7`); none for a library's, or one it cannot place.
+ * @param {string | undefined} frame
+ * @param {string | undefined} origin The page's.
+ */
+async function sourceOf(frame, origin) {
+  const parsed = parseFrame(frame)
+  const place = parsed && (await sources.place(parsed, origin))
+  return place && sourceText(place)
+}
+
+/**
+ * An element whose component's positions are files: `source` and `usedAt`,
+ * relative to the project, in place of the page's `frame` and `usedFrame`.
+ * @template {{ component?: import('./lib/format.mjs').Component & { frame?: string, usedFrame?: string } }} T
+ * @param {T} element
+ * @param {string | undefined} origin
+ * @returns {Promise<T>}
+ */
+async function placeComponent(element, origin) {
+  if (!element.component) return element
+  const { frame, usedFrame, source: _, usedAt: __, ...component } = element.component
+  const [source, usedAt] = await Promise.all([
+    sourceOf(frame, origin),
+    sourceOf(usedFrame, origin),
+  ])
+  return {
+    ...element,
+    component: {
+      ...component,
+      ...(source ? { source } : {}),
+      ...(usedAt && component.usedIn ? { usedAt } : {}),
+    },
+  }
 }
 
 /** The most a route may hold, as a new comment's. */
@@ -746,6 +827,22 @@ async function handle(req, res) {
     }
   }
 
+  // Where the page's positions of React components are in the project, for the
+  // picker's label: in a library, or a file. The page's own scripts only.
+  if (url.pathname === '/api/frames' && req.method === 'POST') {
+    const input = await readJson(req)
+    const frames = (Array.isArray(input.frames) ? input.frames : []).slice(0, MAX_FRAMES)
+    const places = await Promise.all(
+      frames.map(async (/** @type {unknown} */ text) => {
+        const frame = parseFrame(text)
+        const place = frame && (await sources.place(frame, origin))
+        if (!place) return null
+        return 'library' in place ? { library: true } : { source: sourceText(place) }
+      }),
+    )
+    return send(res, 200, { frames: places }, cors)
+  }
+
   if (url.pathname === '/api/comments') {
     if (req.method === 'GET') {
       const route =
@@ -776,15 +873,20 @@ async function handle(req, res) {
           cors,
         )
       }
+      const anchor = sanitiseAnchor(
+        typeof input.anchor === 'object' && input.anchor ? input.anchor : {},
+      )
       const comment = await store.create({
         route: input.route.slice(0, MAX_ROUTE),
         url: sanitiseUrl(input.url),
         body,
         images,
-        elements,
-        anchor: sanitiseAnchor(
-          typeof input.anchor === 'object' && input.anchor ? input.anchor : {},
+        elements: await Promise.all(
+          elements.map((element) => placeComponent(element, origin)),
         ),
+        anchor: anchor.element
+          ? { ...anchor, element: await placeComponent(anchor.element, origin) }
+          : anchor,
       })
       return send(res, 201, comment, cors)
     }
@@ -793,7 +895,13 @@ async function handle(req, res) {
   const match = url.pathname.match(/^\/api\/comments\/([\w-]+)$/)
   if (match) {
     if (req.method === 'PATCH') {
-      const comment = await store.update(match[1], sanitisePatch(await readJson(req)))
+      const patch = sanitisePatch(await readJson(req))
+      if (patch.elements) {
+        patch.elements = await Promise.all(
+          patch.elements.map((element) => placeComponent(element, origin)),
+        )
+      }
+      const comment = await store.update(match[1], patch)
       return comment
         ? send(res, 200, comment, cors)
         : send(res, 404, { error: 'not found' }, cors)
@@ -878,6 +986,16 @@ const quoted = (text) => JSON.stringify(text)
 const nodeLabel = (node) => `<${node.tag}> ${node.text.slice(0, 40)}`.trim()
 
 /**
+ * A picked element's React component on the hooks' line: ` in CartSummary
+ * (src/cart/CartSummary.tsx:7)`; nothing without one.
+ * @param {{ component?: import('./lib/format.mjs').Component }} element
+ */
+const componentLabel = ({ component }) =>
+  component
+    ? ` in ${component.name}${component.source ? ` (${component.source})` : ''}`
+    : ''
+
+/**
  * The elements the reader picked with a message, on the hooks' line, each
  * with its page when it is not the comment's; the agent reads them whole in
  * the thread claim.mjs prints.
@@ -888,7 +1006,7 @@ const describePicked = (elements, route) =>
   JSON.stringify(
     elements.map(
       (element) =>
-        `${nodeLabel(element)}${element.route === route ? '' : ` on ${element.route}`}`,
+        `${nodeLabel(element)}${componentLabel(element)}${element.route === route ? '' : ` on ${element.route}`}`,
     ),
   )
 
@@ -912,7 +1030,7 @@ function describeArea(area) {
 function describe(comment) {
   const { element, area, quote, section: heading } = comment.anchor
   const where = element
-    ? `element=<${element.tag}> ${quoted(element.text.slice(0, 80))}`
+    ? `element=<${element.tag}> ${quoted(element.text.slice(0, 80))}${componentLabel(element)}`
     : area
       ? describeArea(area)
       : quote
