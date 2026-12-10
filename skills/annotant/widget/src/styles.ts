@@ -491,7 +491,7 @@ ${COMPONENTS_CSS}
 .an-hover[data-instant] { transition: none; }
 .an-hover[data-hidden] { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .an-hover { transition: none; animation: none; } }
-.an-path { position: absolute; top: -22px; left: -2px; display: flex; align-items: baseline; gap: 2px; padding: 1px 4px; border-radius: 3px; background: var(--cb-accent); color: var(--cb-on-accent); font: 12px var(--cb-mono); white-space: nowrap; }
+.an-path { position: absolute; display: flex; align-items: baseline; gap: 2px; padding: 1px 4px; border-radius: 3px; background: var(--cb-accent); color: var(--cb-on-accent); font: 12px var(--cb-mono); white-space: nowrap; }
 /* A path of components takes the pointer: each is a button. */
 .an-path[data-interactive] { pointer-events: auto; cursor: default; }
 .an-path button { padding: 0 2px; border: 0; border-radius: 2px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
