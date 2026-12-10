@@ -32,6 +32,8 @@ export const PANEL_IN_MS = 200
 export const PANEL_OUT_MS = 150
 /** How long the element picker's outline takes to glide to the next element. */
 const HOVER_MORPH_MS = 120
+/** The width of the element picker's outline: its label is placed from inside it. */
+export const OUTLINE_BORDER = 2
 
 /** Styles of the widget, scoped by its shadow root. */
 export const WIDGET_CSS = `
@@ -487,11 +489,11 @@ ${COMPONENTS_CSS}
 .an-quote-pin:hover, .an-quote-pin:focus-visible { transform: scale(1.15); }
 .an-outline { position: fixed; pointer-events: none; border: 2px solid var(--cb-accent); background: rgba(var(--cb-accent-rgb), .12); box-shadow: 0 0 0 4px rgba(var(--cb-accent-rgb), .18); }
 /* It glides to the next element: its size, not a scale, so the border and the label keep theirs. */
-.an-hover { position: fixed; top: 0; left: 0; pointer-events: none; border: 2px dashed var(--cb-accent); background: rgba(var(--cb-accent-rgb), .08); transition-property: transform, width, height, border-radius, opacity; transition-duration: ${HOVER_MORPH_MS}ms; transition-timing-function: ease-out; animation: an-fade-in ${HOVER_MORPH_MS}ms ease-out; }
+.an-hover { position: fixed; top: 0; left: 0; pointer-events: none; border: ${OUTLINE_BORDER}px dashed var(--cb-accent); background: rgba(var(--cb-accent-rgb), .08); transition-property: transform, width, height, border-radius, opacity; transition-duration: ${HOVER_MORPH_MS}ms; transition-timing-function: ease-out; animation: an-fade-in ${HOVER_MORPH_MS}ms ease-out; }
 .an-hover[data-instant] { transition: none; }
 .an-hover[data-hidden] { opacity: 0; }
 @media (prefers-reduced-motion: reduce) { .an-hover { transition: none; animation: none; } }
-.an-path { position: absolute; top: -22px; left: -2px; display: flex; align-items: baseline; gap: 2px; padding: 1px 4px; border-radius: 3px; background: var(--cb-accent); color: var(--cb-on-accent); font: 12px var(--cb-mono); white-space: nowrap; }
+.an-path { position: absolute; display: flex; align-items: baseline; gap: 2px; padding: 1px 4px; border-radius: 3px; background: var(--cb-accent); color: var(--cb-on-accent); font: 12px var(--cb-mono); white-space: nowrap; }
 /* A path of components takes the pointer: each is a button. */
 .an-path[data-interactive] { pointer-events: auto; cursor: default; }
 .an-path button { padding: 0 2px; border: 0; border-radius: 2px; background: transparent; color: inherit; font: inherit; cursor: pointer; }

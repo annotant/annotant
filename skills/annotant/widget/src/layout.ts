@@ -99,7 +99,8 @@ export function viewport(): Size {
   }
 }
 
-const clamp = (value: number, max: number) =>
+/** `value` kept between 0 and `max`, 0 when `max` is negative. */
+export const clamp = (value: number, max: number) =>
   Math.min(Math.max(value, 0), Math.max(max, 0))
 
 /** The strip at `box`, from the corner of the window nearest to its middle. */

@@ -5,6 +5,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react'
@@ -36,7 +37,14 @@ import {
 } from './domain'
 import { type Clipper, clipOf, clippersOf, type Edges, within } from './clips'
 import { setInlineStyle } from './inline'
-import { RAINBOW, RAINBOW_PERIOD, REDUCED_MOTION, scrollBehavior } from './styles'
+import { clamp, viewport } from './layout'
+import {
+  OUTLINE_BORDER,
+  RAINBOW,
+  RAINBOW_PERIOD,
+  REDUCED_MOTION,
+  scrollBehavior,
+} from './styles'
 import { fieldOf } from './shortcuts'
 import { askFrames, lookupFrame, useFrames } from './frames'
 import {
@@ -724,10 +732,27 @@ function stepFrom(root: Element, from: Element | undefined, key: string) {
 const ARROWS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'])
 
 /**
- * How far below the label the pointer may go, on its way to it, without the
- * target changing: a small element crossed there does not take it.
+ * How far past the label, toward the outline, the pointer may go on its way to
+ * it without the target changing: a small element crossed there does not take it.
  */
 const LABEL_BAND = 6
+
+const LABEL_GAP = 2
+
+/**
+ * Above `rect`, from its left edge; below it when only there it has room, else
+ * at the top of the viewport; shifted left to end inside the viewport.
+ */
+function placeLabel(rect: DOMRect, width: number, height: number) {
+  const bounds = viewport()
+  const above = rect.top - LABEL_GAP - height
+  const below = above < 0 && rect.bottom + LABEL_GAP + height <= bounds.height
+  return {
+    x: clamp(rect.left, bounds.width - width),
+    y: below ? rect.bottom + LABEL_GAP : Math.max(0, above),
+    below,
+  }
+}
 
 /** The box around `rects`, in viewport pixels. */
 function unionOf(rects: DOMRect[]): DOMRect | undefined {
@@ -817,12 +842,15 @@ export function ElementPicker({
         ? element
         : undefined
     }
-    /** The label, and a band under it: the way to it. */
+    /** The label, and a band between it and the outline: the way to it. */
     const onLabel = (x: number, y: number) => {
-      const label = labelRef.current?.getBoundingClientRect()
+      const element = labelRef.current
+      const label = element?.getBoundingClientRect()
       if (!label?.width) return false
+      const top =
+        element?.dataset['below'] === undefined ? label.top : label.top - LABEL_BAND
       return holds(
-        new DOMRect(label.left, label.top, label.width, label.height + LABEL_BAND),
+        new DOMRect(label.left, top, label.width, label.height + LABEL_BAND),
         x,
         y,
       )
@@ -964,6 +992,16 @@ export function ElementPicker({
   }, [pending])
   const components = !!path?.items.some((item) => item.component)
   const previewed = preview && previewOf(preview)
+  // Before paint, on every render: its size depends on the path it shows.
+  useLayoutEffect(() => {
+    const label = labelRef.current
+    if (!label || !rect) return
+    const { width, height } = label.getBoundingClientRect()
+    const place = placeLabel(rect, width, height)
+    label.style.left = `${place.x - rect.left - OUTLINE_BORDER}px`
+    label.style.top = `${place.y - rect.top - OUTLINE_BORDER}px`
+    label.toggleAttribute('data-below', place.below)
+  })
   return (
     <>
       <div className="an-hint">{hint}</div>

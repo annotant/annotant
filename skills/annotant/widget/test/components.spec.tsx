@@ -391,13 +391,18 @@ function picking(onPick = vi.fn()) {
   const box = vi
     .spyOn(Element.prototype, 'getBoundingClientRect')
     .mockImplementation(function (this: Element) {
-      // The label sits above the outline, 18 pixels high.
-      if (this.classList.contains('an-path')) {
+      // The label is 160 by 18 pixels, placed from the outline's padding box, inside its 2px border.
+      if (this instanceof HTMLElement && this.classList.contains('an-path')) {
         const outline = this.parentElement?.style.transform.match(
           /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/,
         )
         const [x, y] = [Number(outline?.[1] ?? 0), Number(outline?.[2] ?? 0)]
-        return DOMRect.fromRect({ x, y: y - 22, width: 160, height: 18 })
+        return DOMRect.fromRect({
+          x: x + 2 + (Number.parseFloat(this.style.left) || 0),
+          y: y + 2 + (Number.parseFloat(this.style.top) || 0),
+          width: 160,
+          height: 18,
+        })
       }
       return boxes.get(this) ?? new DOMRect()
     })
@@ -423,7 +428,7 @@ function picking(onPick = vi.fn()) {
       under = element
       fireEvent.click(element, { clientX: x, clientY: y, detail: 1 })
     })
-  return { ...page, move, click, onPick }
+  return { ...page, boxes, move, click, onPick }
 }
 
 const label = () => screen.getByTestId('an-path')
@@ -463,6 +468,66 @@ test('on the label, or on the way up to it, the target stays', () => {
   move(p, 40, 108)
   expect(outline()?.style.transform).toBe('translate(20px, 110px)')
   expect(label().textContent).toBe('CartSummary›h2')
+})
+
+test('with no room above the outline, the label goes below it, and the way to it with it', () => {
+  const { h2, p, boxes, move } = picking()
+  boxes.set(h2, DOMRect.fromRect({ x: 20, y: 4, width: 60, height: 20 }))
+  move(h2, 30, 10)
+  expect(label().getBoundingClientRect().top).toBe(26)
+
+  // Over the label, then the band above it, over another element: the target stays.
+  move(null, 40, 35)
+  move(p, 40, 22)
+  expect(outline()?.style.transform).toBe('translate(20px, 4px)')
+  // Under the label, the band is gone.
+  move(p, 40, 48)
+  expect(outline()?.style.transform).toBe('translate(20px, 210px)')
+  // Above the band too, on the outlined element itself.
+  move(h2, 30, 10)
+  move(p, 40, 15)
+  expect(outline()?.style.transform).toBe('translate(20px, 210px)')
+})
+
+test('with no room above nor below the outline, the label goes to the top of the viewport', () => {
+  const { section, boxes, move } = picking()
+  boxes.set(
+    section,
+    DOMRect.fromRect({ x: 10, y: 0, width: 300, height: window.innerHeight }),
+  )
+  move(section, 30, 300)
+  expect(label().getBoundingClientRect().top).toBe(0)
+  expect(label().hasAttribute('data-below')).toBe(false)
+})
+
+test('scrolled to the top of the viewport, the label moves below the outline', () => {
+  const { h2, boxes, move } = picking()
+  move(h2, 30, 115)
+  expect(label().getBoundingClientRect().top).toBe(90)
+  boxes.set(h2, DOMRect.fromRect({ x: 20, y: 4, width: 60, height: 20 }))
+  act(() => {
+    fireEvent.scroll(document)
+  })
+  expect(label().getBoundingClientRect().top).toBe(26)
+})
+
+test('the label ends inside the viewport, left of its scrollbar, and starts inside it', () => {
+  const { h2, boxes, move } = picking()
+  const width = window.innerWidth - 15
+  const scrollbar = vi
+    .spyOn(document.documentElement, 'clientWidth', 'get')
+    .mockReturnValue(width)
+  onTestFinished(() => scrollbar.mockRestore())
+  boxes.set(h2, DOMRect.fromRect({ x: width - 30, y: 110, width: 20, height: 20 }))
+  move(h2, width - 20, 115)
+  expect(label().getBoundingClientRect().right).toBe(width)
+  expect(label().getBoundingClientRect().top).toBe(90)
+
+  boxes.set(h2, DOMRect.fromRect({ x: -50, y: 110, width: 200, height: 20 }))
+  act(() => {
+    fireEvent.scroll(document)
+  })
+  expect(label().getBoundingClientRect().left).toBe(0)
 })
 
 test('clicking a component of the path makes it the target, and the path climbs from there', () => {
