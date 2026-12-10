@@ -37,7 +37,14 @@ import {
 } from './domain'
 import { type Clipper, clipOf, clippersOf, type Edges, within } from './clips'
 import { setInlineStyle } from './inline'
-import { RAINBOW, RAINBOW_PERIOD, REDUCED_MOTION, scrollBehavior } from './styles'
+import { clamp, viewport } from './layout'
+import {
+  OUTLINE_BORDER,
+  RAINBOW,
+  RAINBOW_PERIOD,
+  REDUCED_MOTION,
+  scrollBehavior,
+} from './styles'
 import { fieldOf } from './shortcuts'
 import { askFrames, lookupFrame, useFrames } from './frames'
 import {
@@ -732,18 +739,16 @@ const LABEL_BAND = 6
 
 const LABEL_GAP = 2
 
-/** The outline's border, `.an-hover`'s: the label is placed from inside it. */
-const OUTLINE_BORDER = 2
-
 /**
- * Above `rect`, from its left edge; below it when the label has no room above,
- * and always inside the viewport, shifted left from its right edge.
+ * Above `rect`, from its left edge; below it when only there it has room, else
+ * at the top of the viewport; shifted left to end inside the viewport.
  */
 function placeLabel(rect: DOMRect, width: number, height: number) {
+  const bounds = viewport()
   const above = rect.top - LABEL_GAP - height
-  const below = above < 0 && rect.bottom + LABEL_GAP + height <= window.innerHeight
+  const below = above < 0 && rect.bottom + LABEL_GAP + height <= bounds.height
   return {
-    x: Math.max(0, Math.min(rect.left, window.innerWidth - width)),
+    x: clamp(rect.left, bounds.width - width),
     y: below ? rect.bottom + LABEL_GAP : Math.max(0, above),
     below,
   }
@@ -987,7 +992,7 @@ export function ElementPicker({
   }, [pending])
   const components = !!path?.items.some((item) => item.component)
   const previewed = preview && previewOf(preview)
-  // Placed once drawn, on every render: its size depends on the path it shows.
+  // Before paint, on every render: its size depends on the path it shows.
   useLayoutEffect(() => {
     const label = labelRef.current
     if (!label || !rect) return

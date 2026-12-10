@@ -483,18 +483,51 @@ test('with no room above the outline, the label goes below it, and the way to it
   // Under the label, the band is gone.
   move(p, 40, 48)
   expect(outline()?.style.transform).toBe('translate(20px, 210px)')
+  // Above the band too, on the outlined element itself.
+  move(h2, 30, 10)
+  move(p, 40, 15)
+  expect(outline()?.style.transform).toBe('translate(20px, 210px)')
 })
 
-test('the label shifts left to end inside the viewport', () => {
-  const { h2, boxes, move } = picking()
+test('with no room above nor below the outline, the label goes to the top of the viewport', () => {
+  const { section, boxes, move } = picking()
   boxes.set(
-    h2,
-    DOMRect.fromRect({ x: window.innerWidth - 30, y: 110, width: 20, height: 20 }),
+    section,
+    DOMRect.fromRect({ x: 10, y: 0, width: 300, height: window.innerHeight }),
   )
-  move(h2, window.innerWidth - 20, 115)
-  const box = label().getBoundingClientRect()
-  expect(box.right).toBe(window.innerWidth)
-  expect(box.top).toBe(90)
+  move(section, 30, 300)
+  expect(label().getBoundingClientRect().top).toBe(0)
+  expect(label().hasAttribute('data-below')).toBe(false)
+})
+
+test('scrolled to the top of the viewport, the label moves below the outline', () => {
+  const { h2, boxes, move } = picking()
+  move(h2, 30, 115)
+  expect(label().getBoundingClientRect().top).toBe(90)
+  boxes.set(h2, DOMRect.fromRect({ x: 20, y: 4, width: 60, height: 20 }))
+  act(() => {
+    fireEvent.scroll(document)
+  })
+  expect(label().getBoundingClientRect().top).toBe(26)
+})
+
+test('the label ends inside the viewport, left of its scrollbar, and starts inside it', () => {
+  const { h2, boxes, move } = picking()
+  const width = window.innerWidth - 15
+  const scrollbar = vi
+    .spyOn(document.documentElement, 'clientWidth', 'get')
+    .mockReturnValue(width)
+  onTestFinished(() => scrollbar.mockRestore())
+  boxes.set(h2, DOMRect.fromRect({ x: width - 30, y: 110, width: 20, height: 20 }))
+  move(h2, width - 20, 115)
+  expect(label().getBoundingClientRect().right).toBe(width)
+  expect(label().getBoundingClientRect().top).toBe(90)
+
+  boxes.set(h2, DOMRect.fromRect({ x: -50, y: 110, width: 200, height: 20 }))
+  act(() => {
+    fireEvent.scroll(document)
+  })
+  expect(label().getBoundingClientRect().left).toBe(0)
 })
 
 test('clicking a component of the path makes it the target, and the path climbs from there', () => {
