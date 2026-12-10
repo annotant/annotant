@@ -1,0 +1,25 @@
+skills/annotant/widget/src/styles.ts
+  s_abfa5ab7823e3b::t_46c5c33609c716 35-36,492
+skills/annotant/widget/src/layout.ts
+  s_abfa5ab7823e3b::t_46c5c33609c716 102-103
+skills/annotant/widget/test/components.spec.tsx
+  s_abfa5ab7823e3b::t_bd8224f900ea18 486-489,492-493,495-496,498-530
+skills/annotant/widget/src/overlays.tsx
+  s_abfa5ab7823e3b::t_46c5c33609c716 40-47,743-744,747,749,751,995
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c2392a258aff7d3f5fe11f58bd24ede2f344c438",
+  "prompts": {},
+  "sessions": {
+    "s_abfa5ab7823e3b": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "fb3c1427-4d56-4503-9fdf-10ece59c9b97",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Kevin Manson <kevin.manson@qohash.com>"
+    }
+  }
+}
