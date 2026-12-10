@@ -7,6 +7,8 @@ released to the `stable` branch.
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-10
+
 ### Added
 
 - **See which React component you point at, and climb to it.** On a React dev
