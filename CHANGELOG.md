@@ -7,6 +7,20 @@ released to the `stable` branch.
 
 ## Unreleased
 
+### Added
+
+- **See which React component you point at, and climb to it.** On a React dev
+  server, the outline's label shows the path of components to the element
+  (`CartPage › Card › p`), read from the page with no build change; a
+  library's components show as one (`Switch`). Hovering a component of the
+  path highlights what it renders; a click makes it the target, held while
+  the pointer stays inside, and a click inside or Enter picks it. The comment
+  then carries the component and its file and line in the project
+  (`src/cart/CartSummary.tsx:7`), shown in the element's chip, and the agent
+  opens that file first. The server finds them through the page's source
+  maps, read only from the page's own origin or from the project's folder.
+  (#351)
+
 ## 0.7.0 - 2026-12-06
 
 ### Changed
