@@ -39,6 +39,10 @@ released to the `stable` branch.
 
 ### Fixed
 
+- **No more "session.append hook was skipped" notice** on a machine with
+  managed settings: Annotant reads only its agents' responses, not the rows
+  Claude Code's security default keeps away from installed plugins.
+
 - **The message box keeps the focus and the caret through the page's reload.**
   The dev server reloads the page on an agent's edit: the comment or the reply
   being written came back, the reply without the focus and the comment without
