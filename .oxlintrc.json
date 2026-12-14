@@ -12,7 +12,9 @@
   "ignorePatterns": [
     "skills/annotant/widget/dist/**",
     ".playground/**",
-    "playground/dist/**"
+    "playground/dist/**",
+    // The spike of #349 reads React's internals (_debugOwner…): not to merge.
+    "spike/**"
   ],
   "overrides": [
     {
