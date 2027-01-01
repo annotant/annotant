@@ -1,5 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
+  // The spike of #349: scripts run by hand and apps outside any workspace, not to merge.
+  "ignore": ["spike/**"],
   "workspaces": {
     ".": {
       "entry": [
